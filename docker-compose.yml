@@ -1,0 +1,13 @@
+services:
+  readflow:
+    build: .
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./books:/app/books
+      - ./data:/app/data
+    environment:
+      - PORT=8080
+      # Optional: protect your library with HTTP Basic Auth
+      # - READFLOW_PASSWORD=change-me
+    restart: unless-stopped

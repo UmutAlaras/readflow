@@ -70,10 +70,16 @@
   }
 
   function cleanTitleFromFilename(fileName) {
-    return (fileName || 'Adsız Kitap')
+    return (fileName || 'Untitled Book')
       .replace(/\.epub$/i, '')
-      .replace(/[_-]+/g, ' ')
+      .replace(/[_]+/g, ' ')
+      .replace(/\s+-\s+/g, ' — ')
       .trim();
+  }
+
+  function isMessyScrapedTitle(title) {
+    if (!title) return true;
+    return /z-library|ilide\.info|libgen|pdfcoffee|annas-archive|[a-f0-9]{16,}/i.test(title);
   }
 
   function countWords(text) {
@@ -230,7 +236,7 @@
     return items;
   }
 
-  async function parseEpub(arrayBuffer, fallbackFileName) {
+  async function parseEpub(arrayBuffer, fallbackFileName, overrideId) {
     const zip = new root.Zip.ZipArchive(arrayBuffer);
     const blobUrls = [];
 
@@ -258,12 +264,12 @@
         opfPath = zip.listPaths().find((p) => p.toLowerCase().endsWith('.opf')) || '';
       }
       if (!opfPath) {
-        throw new Error('EPUB içinde OPF paket dosyası bulunamadı.');
+        throw new Error('OPF package document not found inside EPUB.');
       }
 
       const opfText = await zip.getEntryText(opfPath);
       if (!opfText) {
-        throw new Error('OPF dosyası okunamadı: ' + opfPath);
+        throw new Error('Unable to read OPF file: ' + opfPath);
       }
       const opfDoc = parseXml(opfText, 'application/xml');
 
@@ -272,9 +278,10 @@
       const creatorEl = firstByLocalName(opfDoc, 'creator');
       const languageEl = firstByLocalName(opfDoc, 'language');
 
-      const title = (titleEl && titleEl.textContent ? titleEl.textContent.trim() : '') || cleanTitleFromFilename(fallbackFileName);
-      const author = (creatorEl && creatorEl.textContent ? creatorEl.textContent.trim() : '') || 'Bilinmeyen Yazar';
-      const language = (languageEl && languageEl.textContent ? languageEl.textContent.trim() : '') || 'tr';
+      const rawTitle = titleEl && titleEl.textContent ? titleEl.textContent.trim() : '';
+      const title = (!isMessyScrapedTitle(rawTitle) ? rawTitle : '') || cleanTitleFromFilename(fallbackFileName);
+      const author = (creatorEl && creatorEl.textContent ? creatorEl.textContent.trim() : '') || 'Unknown Author';
+      const language = (languageEl && languageEl.textContent ? languageEl.textContent.trim() : '') || 'en';
 
       // 3. Manifest
       const manifestById = new Map();
@@ -342,7 +349,7 @@
         if (m) spineItems.push(m);
       }
       if (!spineItems.length) {
-        throw new Error('Kitap içinde okunabilir bölüm bulunamadı.');
+        throw new Error('No readable chapters found inside EPUB.');
       }
 
       // 6. TOC
@@ -532,7 +539,7 @@
         const chapterTitle =
           tocLabelByPath.get(sp.path) ||
           (headingText && headingText.length <= 120 ? headingText : '') ||
-          'Bölüm ' + (chapters.length + 1);
+          'Chapter ' + (chapters.length + 1);
 
         const words = countWords(textContent);
         totalWords += words;
@@ -548,7 +555,7 @@
       }
 
       if (!chapters.length) {
-        throw new Error('EPUB içinden okunabilir metin çıkarılamadı.');
+        throw new Error('No readable text could be extracted from EPUB.');
       }
 
       // Attach resolved chapter index to TOC items
@@ -569,7 +576,7 @@
       const fingerprint = hashString([title, author, String(arrayBuffer.byteLength), String(chapters.length)].join('|'));
 
       return {
-        id: 'book-' + fingerprint,
+        id: overrideId || ('book-' + fingerprint),
         title,
         author,
         language,

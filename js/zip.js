@@ -41,7 +41,7 @@
       return new Uint8Array(0);
     }
     if (typeof DecompressionStream !== 'function') {
-      throw new Error('Tarayıcınız ZIP deflate açmayı (DecompressionStream) desteklemiyor.');
+      throw new Error('Your browser does not support ZIP deflate decompression (DecompressionStream).');
     }
     const ds = new DecompressionStream('deflate-raw');
     const stream = new Blob([compressedBytes]).stream().pipeThrough(ds);
@@ -77,7 +77,7 @@
           }
         }
       }
-      throw new Error('Geçerli bir EPUB/ZIP arşivi bulunamadı (EOCD eksik).');
+      throw new Error('Valid EPUB/ZIP archive not found (missing EOCD).');
     }
 
     _parseCentralDirectory() {
@@ -90,7 +90,7 @@
         if (cursor + 46 > this.bytes.length) break;
         const sig = this.view.getUint32(cursor, true);
         if (sig !== 0x02014b50) {
-          throw new Error('ZIP dizin kaydı bozuk.');
+          throw new Error('Corrupted ZIP central directory record.');
         }
 
         const compressionMethod = this.view.getUint16(cursor + 10, true);
@@ -141,11 +141,11 @@
 
       const offset = entry.localHeaderOffset;
       if (offset + 30 > this.bytes.length) {
-        throw new Error('ZIP dosya başlığı sınır dışında: ' + entry.name);
+        throw new Error('ZIP file header out of bounds: ' + entry.name);
       }
       const sig = this.view.getUint32(offset, true);
       if (sig !== 0x04034b50) {
-        throw new Error('ZIP yerel dosya başlığı geçersiz: ' + entry.name);
+        throw new Error('Invalid ZIP local file header: ' + entry.name);
       }
 
       const lfNameLen = this.view.getUint16(offset + 26, true);
@@ -154,7 +154,7 @@
       const dataEnd = dataStart + entry.compressedSize;
 
       if (dataEnd > this.bytes.length) {
-        throw new Error('ZIP sıkıştırılmış veri eksik: ' + entry.name);
+        throw new Error('ZIP compressed data truncated: ' + entry.name);
       }
 
       const slice = this.bytes.subarray(dataStart, dataEnd);
@@ -164,7 +164,7 @@
       if (entry.compressionMethod === 8) {
         return inflateRaw(slice);
       }
-      throw new Error('Desteklenmeyen sıkıştırma yöntemi (' + entry.compressionMethod + '): ' + entry.name);
+      throw new Error('Unsupported compression method (' + entry.compressionMethod + '): ' + entry.name);
     }
 
     async getEntryText(path) {

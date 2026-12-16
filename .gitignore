@@ -1,8 +1,11 @@
 .DS_Store
 Thumbs.db
 desktop.ini
+.env
 *.epub
 *.pdf
+books/
+data/
 .vscode/
 .idea/
 node_modules/

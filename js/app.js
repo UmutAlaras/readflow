@@ -33,12 +33,13 @@
     selectionScrollY: 0,
   };
 
-  // DOM References
   const els = {
     fileInput: document.getElementById('file-input'),
     dropOverlay: document.getElementById('drop-overlay'),
     libraryView: document.getElementById('library-view'),
     readerView: document.getElementById('reader-view'),
+    storageModeBadge: document.getElementById('storage-mode-badge'),
+    uploadZoneDesc: document.getElementById('upload-zone-desc'),
     libThemeToggle: document.getElementById('lib-theme-toggle'),
     libAddBtn: document.getElementById('lib-add-btn'),
     uploadZone: document.getElementById('upload-zone'),
@@ -119,8 +120,18 @@
   }
 
   function showLoading(show, text) {
-    els.loadingText.textContent = text || 'Kitap açılıyor...';
+    els.loadingText.textContent = text || 'Opening book...';
     els.loadingOverlay.hidden = !show;
+  }
+
+  function updateModeBadge() {
+    const isServer = Storage.getMode() === 'server';
+    els.storageModeBadge.hidden = false;
+    els.storageModeBadge.classList.toggle('is-server', isServer);
+    els.storageModeBadge.textContent = isServer ? 'Server synced' : 'Local browser';
+    els.uploadZoneDesc.textContent = isServer
+      ? 'Books are stored on your server — reading progress, bookmarks, and notes sync across devices.'
+      : 'Books stay in your browser — reading progress, bookmarks, and notes are saved locally.';
   }
 
   function applySettings(preserveReadingPosition) {
@@ -136,7 +147,7 @@
     const s = state.settings;
     document.documentElement.setAttribute('data-theme', s.theme);
     const themeMeta = document.querySelector('meta[name="theme-color"]');
-    if (themeMeta) themeMeta.setAttribute('content', THEME_META_COLORS[s.theme] || '#FAF7F2');
+    if (themeMeta) themeMeta.setAttribute('content', THEME_META_COLORS[s.theme] || '#FFFFFF');
 
     const rootStyle = document.documentElement.style;
     rootStyle.setProperty('--reader-font', FONT_STACKS[s.font] || FONT_STACKS.serif);
@@ -174,7 +185,7 @@
     const isDark = state.settings.theme === 'dark' || state.settings.theme === 'oled';
     state.settings.theme = isDark ? 'paper' : 'dark';
     applySettings(false);
-    showToast(isDark ? 'Açık mod' : 'Koyu mod');
+    showToast(isDark ? 'Light mode' : 'Dark mode');
   }
 
   // =========================================================================
@@ -182,8 +193,15 @@
   // =========================================================================
 
   async function renderLibrary() {
-    const books = await Storage.listLibraryBooks();
-    els.bookCount.textContent = books.length + ' kitap';
+    let books = [];
+    try {
+      books = await Storage.listLibraryBooks();
+    } catch (err) {
+      console.error(err);
+      showToast('Failed to load library');
+    }
+
+    els.bookCount.textContent = books.length + (books.length === 1 ? ' book' : ' books');
     els.bookGrid.innerHTML = '';
 
     if (!books.length) {
@@ -203,10 +221,12 @@
 
       const coverWrap = document.createElement('div');
       coverWrap.className = 'book-cover';
-      if (book.coverDataUrl) {
+      const coverSrc = book.coverUrl || book.coverDataUrl;
+      if (coverSrc) {
         const img = document.createElement('img');
-        img.src = book.coverDataUrl;
+        img.src = coverSrc;
         img.alt = book.title;
+        img.loading = 'lazy';
         coverWrap.appendChild(img);
       } else {
         const fb = document.createElement('span');
@@ -224,7 +244,7 @@
       titleEl.textContent = book.title;
       const authorEl = document.createElement('div');
       authorEl.className = 'book-card-author';
-      authorEl.textContent = book.author || 'Bilinmeyen Yazar';
+      authorEl.textContent = book.author || 'Unknown Author';
       topInfo.append(titleEl, authorEl);
 
       const meta = document.createElement('div');
@@ -239,7 +259,7 @@
       const stats = document.createElement('div');
       stats.className = 'book-card-stats';
       const pctLabel = document.createElement('span');
-      pctLabel.textContent = pct > 0 ? '%' + pct + ' okundu' : 'Yeni';
+      pctLabel.textContent = pct > 0 ? pct + '% read' : 'New';
       stats.appendChild(pctLabel);
 
       const notesCount = (bState.notes || []).length;
@@ -248,13 +268,13 @@
         rightBadges.className = 'book-card-badges';
         if (notesCount > 0) {
           const noteBadge = document.createElement('span');
-          noteBadge.textContent = notesCount + ' not';
+          noteBadge.textContent = notesCount + (notesCount === 1 ? ' note' : ' notes');
           rightBadges.appendChild(noteBadge);
         }
         if (hasMini) {
           const bmBadge = document.createElement('span');
           bmBadge.className = 'mini-badge-inline';
-          bmBadge.textContent = (notesCount > 0 ? ' · ' : '') + 'Ayraç · %' + Math.round(bState.miniBookmark.percent || 0);
+          bmBadge.textContent = (notesCount > 0 ? ' · ' : '') + Math.round(bState.miniBookmark.percent || 0) + '% pin';
           rightBadges.appendChild(bmBadge);
         }
         stats.appendChild(rightBadges);
@@ -266,14 +286,18 @@
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'book-delete-btn';
-      delBtn.title = 'Kitaplıktan kaldır';
-      delBtn.setAttribute('aria-label', book.title + ' kitabını kaldır');
+      delBtn.title = 'Remove from library';
+      delBtn.setAttribute('aria-label', 'Remove ' + book.title);
       delBtn.textContent = '×';
       delBtn.addEventListener('click', async (e) => {
         e.stopPropagation();
-        await Storage.deleteLibraryBook(book.id);
-        await renderLibrary();
-        showToast('Kitaplıktan kaldırıldı');
+        try {
+          await Storage.deleteLibraryBook(book.id);
+          await renderLibrary();
+          showToast('Removed from library');
+        } catch (err) {
+          showToast('Could not remove book');
+        }
       });
 
       card.append(coverWrap, info, delBtn);
@@ -294,61 +318,69 @@
   async function handleFiles(fileList) {
     const files = Array.from(fileList || []).filter((f) => /\.epub$/i.test(f.name));
     if (!files.length) {
-      showToast('Lütfen .epub uzantılı bir dosya seç');
+      showToast('Please select a valid .epub file');
       return;
     }
 
-    showLoading(true, files.length > 1 ? 'Kitaplar ekleniyor...' : 'Kitap hazırlanıyor...');
-    let lastAddedBook = null;
+    const isServer = Storage.getMode() === 'server';
+    showLoading(true, files.length > 1 ? 'Adding books...' : 'Preparing book...');
+    let lastOpenedParsed = null;
 
     try {
       for (const file of files) {
         const buffer = await file.arrayBuffer();
-        const parsed = await Epub.parseEpub(buffer, file.name);
-        await Storage.saveLibraryBook({
-          id: parsed.id,
-          fileName: file.name,
-          title: parsed.title,
-          author: parsed.author,
-          coverDataUrl: parsed.coverDataUrl,
-          totalWords: parsed.totalWords,
-          addedAt: Date.now(),
-          buffer,
-        });
-        if (files.length === 1) {
-          lastAddedBook = parsed;
+        if (isServer) {
+          const uploaded = await Storage.uploadLibraryBook(file, buffer);
+          if (files.length === 1) {
+            lastOpenedParsed = await Epub.parseEpub(buffer, uploaded.fileName, uploaded.id);
+          }
         } else {
-          parsed.dispose();
+          const parsed = await Epub.parseEpub(buffer, file.name);
+          await Storage.saveLibraryBook({
+            id: parsed.id,
+            fileName: file.name,
+            title: parsed.title,
+            author: parsed.author,
+            coverDataUrl: parsed.coverDataUrl,
+            totalWords: parsed.totalWords,
+            addedAt: Date.now(),
+            buffer,
+          });
+          if (files.length === 1) {
+            lastOpenedParsed = parsed;
+          } else {
+            parsed.dispose();
+          }
         }
       }
 
       await renderLibrary();
-      if (files.length === 1 && lastAddedBook) {
-        openParsedBook(lastAddedBook);
+      if (files.length === 1 && lastOpenedParsed) {
+        openParsedBook(lastOpenedParsed);
       } else {
-        showToast(files.length + ' kitap kütüphaneye eklendi');
+        showToast(files.length + ' books added to library');
       }
     } catch (err) {
       console.error(err);
-      showToast('Kitap açılamadı: ' + (err.message || 'Bilinmeyen hata'));
+      showToast('Could not open book: ' + (err.message || 'Unknown error'));
     } finally {
       showLoading(false);
     }
   }
 
   async function openStoredBook(bookId) {
-    showLoading(true, 'Kitap açılıyor...');
+    showLoading(true, 'Opening book...');
     try {
       const record = await Storage.getLibraryBook(bookId);
       if (!record || !record.buffer) {
-        showToast('Kitap dosyası bulunamadı, yeniden ekleyin');
+        showToast('Book file not found — try adding it again');
         return;
       }
-      const parsed = await Epub.parseEpub(record.buffer, record.fileName);
+      const parsed = await Epub.parseEpub(record.buffer, record.fileName, record.id);
       openParsedBook(parsed);
     } catch (err) {
       console.error(err);
-      showToast('Kitap açılamadı: ' + (err.message || 'Hata'));
+      showToast('Could not open book: ' + (err.message || 'Error'));
     } finally {
       showLoading(false);
     }
@@ -399,12 +431,10 @@
     renderBookmarksDrawer();
     renderNotesDrawer();
 
-    // Reset search tab
     els.bookSearchInput.value = '';
     els.searchStatus.textContent = '';
     els.searchResults.innerHTML = '';
 
-    // Restore reading position
     state.isRestoringScroll = true;
     requestAnimationFrame(() => {
       restoreReadingPosition();
@@ -491,9 +521,8 @@
 
   function getCurrentTopBlock() {
     if (!state.blockList.length) return null;
-    const threshold = (els.readerView.classList.contains('chrome-hidden') ? 16 : els.readerHeader.offsetHeight + 14);
+    const threshold = els.readerView.classList.contains('chrome-hidden') ? 16 : els.readerHeader.offsetHeight + 14;
 
-    // Binary search for the first block whose bottom is below threshold
     let lo = 0;
     let hi = state.blockList.length - 1;
     let best = state.blockList[0];
@@ -545,17 +574,14 @@
     els.readerSubtitle.textContent = chTitle;
     els.footerChapter.textContent = chTitle;
 
-    // Reading time remaining estimate (~210 words/min)
     const remainingWords = Math.max(0, Math.round(state.currentBook.totalWords * (1 - pct / 100)));
     const remainingMins = Math.ceil(remainingWords / 210);
     els.footerStats.textContent = remainingMins > 0
-      ? '%' + roundedPct + ' · ~' + remainingMins + ' dk kaldı'
-      : '%' + roundedPct + ' · Bitti';
+      ? roundedPct + '% · ~' + remainingMins + ' min left'
+      : roundedPct + '% · Finished';
 
-    // Update "Ayraca dön" floating pill visibility
     updateJumpBookmarkPill();
 
-    // Debounced save of automatic reading position
     if (!state.isRestoringScroll) {
       if (state.saveScrollTimer) clearTimeout(state.saveScrollTimer);
       state.saveScrollTimer = setTimeout(() => {
@@ -570,7 +596,7 @@
   }
 
   // =========================================================================
-  // MINI AYRAÇ & EXTRA BOOKMARKS
+  // MINI BOOKMARK & EXTRA BOOKMARKS
   // =========================================================================
 
   function getPureBlockText(blockEl) {
@@ -582,7 +608,7 @@
 
   function extractSnippet(blockEl) {
     const text = getPureBlockText(blockEl);
-    if (!text) return 'Görsel / Bölüm başı';
+    if (!text) return 'Image / Chapter start';
     return text.length > 110 ? text.slice(0, 107) + '...' : text;
   }
 
@@ -611,7 +637,7 @@
     refreshSelectionBar();
     renderBookmarksDrawer();
     updateJumpBookmarkPill();
-    showToast('Mini ayraç konuldu · %' + Math.round(pct));
+    showToast('Mini bookmark pinned · ' + Math.round(pct) + '%');
   }
 
   function clearMiniBookmark() {
@@ -621,7 +647,7 @@
     refreshSelectionBar();
     renderBookmarksDrawer();
     updateJumpBookmarkPill();
-    showToast('Mini ayraç kaldırıldı');
+    showToast('Mini bookmark removed');
   }
 
   function toggleMiniBookmarkFromHeader() {
@@ -636,7 +662,6 @@
   }
 
   function applyMiniBookmarkVisual() {
-    // Clear existing visual bookmark markers
     els.readerContent.querySelectorAll('.is-bookmarked').forEach((el) => {
       el.classList.remove('is-bookmarked');
     });
@@ -654,13 +679,13 @@
     tag.className = 'mini-ayrac-inline-tag';
 
     const label = document.createElement('span');
-    label.textContent = 'Mini Ayraç';
+    label.textContent = 'Mini Bookmark';
 
     const rmBtn = document.createElement('button');
     rmBtn.type = 'button';
     rmBtn.className = 'mini-ayrac-inline-remove';
-    rmBtn.title = 'Ayracı kaldır';
-    rmBtn.setAttribute('aria-label', 'Mini Ayracı kaldır');
+    rmBtn.title = 'Remove bookmark';
+    rmBtn.setAttribute('aria-label', 'Remove Mini Bookmark');
     rmBtn.textContent = '×';
     rmBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -686,7 +711,7 @@
     const rect = target.getBoundingClientRect();
     const isVisible = rect.bottom > 40 && rect.top < window.innerHeight - 40;
     els.jumpBookmarkPill.hidden = isVisible;
-    els.jumpBookmarkPct.textContent = '%' + Math.round(mini.percent || 0);
+    els.jumpBookmarkPct.textContent = Math.round(mini.percent || 0) + '%';
   }
 
   function jumpToMiniBookmark() {
@@ -714,7 +739,7 @@
     });
     state.bookState = Storage.saveBookState(state.currentBook.id, { extraBookmarks: list });
     renderBookmarksDrawer();
-    showToast('Ek ayraç eklendi');
+    showToast('Bookmark added');
   }
 
   function renderBookmarksDrawer() {
@@ -726,7 +751,7 @@
       card.className = 'bookmark-card';
       const title = document.createElement('div');
       title.className = 'bookmark-card-title';
-      title.textContent = (mini.chapterTitle || 'Bölüm') + ' · %' + Math.round(mini.percent || 0);
+      title.textContent = (mini.chapterTitle || 'Chapter') + ' · ' + Math.round(mini.percent || 0) + '%';
       const snippet = document.createElement('p');
       snippet.className = 'bookmark-card-snippet';
       snippet.textContent = mini.snippet;
@@ -739,7 +764,7 @@
       const goBtn = document.createElement('button');
       goBtn.type = 'button';
       goBtn.className = 'mini-text-btn';
-      goBtn.textContent = 'Ayraca Git';
+      goBtn.textContent = 'Go to';
       goBtn.addEventListener('click', () => {
         closeAllPanels();
         jumpToMiniBookmark();
@@ -748,7 +773,7 @@
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'mini-text-btn';
-      delBtn.textContent = 'Kaldır';
+      delBtn.textContent = 'Remove';
       delBtn.addEventListener('click', clearMiniBookmark);
 
       leftBtns.append(goBtn, delBtn);
@@ -758,7 +783,7 @@
     } else {
       const empty = document.createElement('p');
       empty.className = 'bookmark-empty';
-      empty.textContent = 'Henüz Mini Ayraç yok. Üstteki ayraç simgesine dokunarak ya da bir paragrafa çift tıklayarak koyabilirsin.';
+      empty.textContent = 'No Mini Bookmark yet. Tap the bookmark icon above or double-tap any paragraph to pin it.';
       els.miniBookmarkCard.appendChild(empty);
     }
 
@@ -767,7 +792,7 @@
     if (!extras.length) {
       const emptyExtra = document.createElement('p');
       emptyExtra.className = 'bookmark-empty';
-      emptyExtra.textContent = 'Ek ayraç yok.';
+      emptyExtra.textContent = 'No additional bookmarks.';
       els.extraBookmarksList.appendChild(emptyExtra);
       return;
     }
@@ -778,7 +803,7 @@
       card.className = 'bookmark-card';
       const title = document.createElement('div');
       title.className = 'bookmark-card-title';
-      title.textContent = (item.chapterTitle || 'Bölüm') + ' · %' + Math.round(item.percent || 0);
+      title.textContent = (item.chapterTitle || 'Chapter') + ' · ' + Math.round(item.percent || 0) + '%';
       const snippet = document.createElement('p');
       snippet.className = 'bookmark-card-snippet';
       snippet.textContent = item.snippet;
@@ -791,7 +816,7 @@
       const goBtn = document.createElement('button');
       goBtn.type = 'button';
       goBtn.className = 'mini-text-btn';
-      goBtn.textContent = 'Git';
+      goBtn.textContent = 'Go to';
       goBtn.addEventListener('click', () => {
         closeAllPanels();
         const target = els.readerContent.querySelector('[data-block-id="' + CSS.escape(item.blockId) + '"]');
@@ -804,7 +829,7 @@
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'mini-text-btn';
-      delBtn.textContent = 'Sil';
+      delBtn.textContent = 'Delete';
       delBtn.addEventListener('click', () => {
         const next = extras.filter((x) => x.id !== item.id);
         state.bookState = Storage.saveBookState(state.currentBook.id, { extraBookmarks: next });
@@ -856,11 +881,11 @@
   function refreshSelectionBar() {
     if (!state.selectedBlockId) return;
     const existingNote = getNoteForBlock(state.selectedBlockId);
-    els.btnBlockNoteLabel.textContent = existingNote ? 'Notu Düzenle' : 'Not Ekle';
+    els.btnBlockNoteLabel.textContent = existingNote ? 'Edit Note' : 'Add Note';
 
     const mini = state.bookState && state.bookState.miniBookmark;
     const isBookmarked = !!(mini && mini.blockId === state.selectedBlockId);
-    els.btnBlockBookmarkLabel.textContent = isBookmarked ? 'Ayracı Kaldır' : 'Mini Ayraç';
+    els.btnBlockBookmarkLabel.textContent = isBookmarked ? 'Unpin' : 'Bookmark';
   }
 
   function openNoteSheet(blockEl) {
@@ -871,8 +896,8 @@
     const pct = Math.round(getScrollPercent());
 
     state.editingNoteBlockId = blockId;
-    els.noteSheetTitle.textContent = existing ? 'Notu Düzenle' : 'Not Ekle';
-    els.noteMetaLabel.textContent = chTitle + ' · %' + (existing ? Math.round(existing.percent || 0) : pct);
+    els.noteSheetTitle.textContent = existing ? 'Edit Note' : 'Add Note';
+    els.noteMetaLabel.textContent = chTitle + ' · ' + (existing ? Math.round(existing.percent || 0) : pct) + '%';
     els.noteQuotePreview.textContent = extractSnippet(blockEl);
     els.noteTextarea.value = existing ? existing.text : '';
     els.btnNoteDelete.hidden = !existing;
@@ -888,7 +913,7 @@
     if (!state.currentBook || !state.editingNoteBlockId) return;
     const text = els.noteTextarea.value.trim();
     if (!text) {
-      showToast('Not boş olamaz');
+      showToast('Note cannot be empty');
       els.noteTextarea.focus();
       return;
     }
@@ -919,7 +944,7 @@
     renderNotesDrawer();
     closeAllPanels();
     clearBlockSelection();
-    showToast(idx >= 0 ? 'Not güncellendi' : 'Not kaydedildi');
+    showToast(idx >= 0 ? 'Note updated' : 'Note saved');
   }
 
   function deleteNoteByBlockId(blockId) {
@@ -931,7 +956,7 @@
     applyNotesVisual();
     renderNotesDrawer();
     refreshSelectionBar();
-    showToast('Not silindi');
+    showToast('Note deleted');
   }
 
   function applyNotesVisual() {
@@ -948,7 +973,7 @@
 
       const meta = document.createElement('div');
       meta.className = 'inline-note-meta';
-      meta.textContent = 'Not · Düzenlemek için dokun';
+      meta.textContent = 'Note · Tap to edit';
 
       const body = document.createElement('div');
       body.className = 'inline-note-text';
@@ -989,7 +1014,7 @@
     if (!notes.length) {
       const empty = document.createElement('p');
       empty.className = 'bookmark-empty';
-      empty.textContent = 'Henüz not yok. Okurken istediğin paragrafa dokunup "Not Ekle" seçebilirsin.';
+      empty.textContent = 'No notes yet. Tap any paragraph while reading and select "Add Note".';
       els.notesList.appendChild(empty);
       return;
     }
@@ -1001,7 +1026,7 @@
 
       const title = document.createElement('div');
       title.className = 'note-meta-label';
-      title.textContent = (item.chapterTitle || 'Bölüm') + ' · %' + Math.round(item.percent || 0);
+      title.textContent = (item.chapterTitle || 'Chapter') + ' · ' + Math.round(item.percent || 0) + '%';
 
       const quote = document.createElement('blockquote');
       quote.className = 'note-list-quote';
@@ -1019,7 +1044,7 @@
       const goBtn = document.createElement('button');
       goBtn.type = 'button';
       goBtn.className = 'mini-text-btn';
-      goBtn.textContent = 'Git';
+      goBtn.textContent = 'Go to';
       goBtn.addEventListener('click', () => {
         closeAllPanels();
         const target = els.readerContent.querySelector('[data-block-id="' + CSS.escape(item.blockId) + '"]');
@@ -1032,7 +1057,7 @@
       const editBtn = document.createElement('button');
       editBtn.type = 'button';
       editBtn.className = 'mini-text-btn';
-      editBtn.textContent = 'Düzenle';
+      editBtn.textContent = 'Edit';
       editBtn.addEventListener('click', () => {
         const target = els.readerContent.querySelector('[data-block-id="' + CSS.escape(item.blockId) + '"]');
         if (target) openNoteSheet(target);
@@ -1041,7 +1066,7 @@
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'mini-text-btn';
-      delBtn.textContent = 'Sil';
+      delBtn.textContent = 'Delete';
       delBtn.addEventListener('click', () => deleteNoteByBlockId(item.blockId));
 
       leftBtns.append(goBtn, editBtn, delBtn);
@@ -1056,22 +1081,22 @@
     if (!state.currentBook) return;
     const notes = getSortedNotes();
     if (!notes.length) {
-      showToast('Dışa aktarılacak not yok');
+      showToast('No notes to export');
       return;
     }
 
     const lines = [
       '# ' + state.currentBook.title,
       '',
-      '**Yazar:** ' + (state.currentBook.author || 'Bilinmeyen Yazar'),
-      '**Not sayısı:** ' + notes.length,
+      '**Author:** ' + (state.currentBook.author || 'Unknown Author'),
+      '**Notes:** ' + notes.length,
       '',
       '---',
       '',
     ];
 
     for (const n of notes) {
-      lines.push('## ' + (n.chapterTitle || 'Bölüm') + ' (%' + Math.round(n.percent || 0) + ')');
+      lines.push('## ' + (n.chapterTitle || 'Chapter') + ' (' + Math.round(n.percent || 0) + '%)');
       lines.push('');
       if (n.quote) {
         lines.push('> ' + n.quote);
@@ -1083,18 +1108,18 @@
 
     const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
-    const slug = (state.currentBook.title || 'kitap')
+    const slug = (state.currentBook.title || 'book')
       .toLowerCase()
       .replace(/[^a-z0-9ğüşöçıİĞÜŞÖÇ]+/gi, '-')
-      .replace(/^-+|-+$/g, '') || 'kitap';
+      .replace(/^-+|-+$/g, '') || 'book';
     const a = document.createElement('a');
     a.href = url;
-    a.download = slug + '-notlar.md';
+    a.download = slug + '-notes.md';
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast('Notlar Markdown olarak indirildi');
+    showToast('Notes exported as Markdown');
   }
 
   // =========================================================================
@@ -1166,15 +1191,15 @@
     const q = (query || '').trim();
     els.searchResults.innerHTML = '';
     if (q.length < 2) {
-      els.searchStatus.textContent = q.length ? 'En az 2 harf yaz.' : '';
+      els.searchStatus.textContent = q.length ? 'Type at least 2 characters.' : '';
       return;
     }
 
-    const lowQ = q.toLocaleLowerCase('tr');
+    const lowQ = q.toLocaleLowerCase();
     const matches = [];
     for (const block of state.blockList) {
       const rawText = getPureBlockText(block);
-      const lowText = rawText.toLocaleLowerCase('tr');
+      const lowText = rawText.toLocaleLowerCase();
       const idx = lowText.indexOf(lowQ);
       if (idx !== -1) {
         matches.push({ block, rawText, idx });
@@ -1183,8 +1208,8 @@
     }
 
     els.searchStatus.textContent = matches.length
-      ? matches.length + (matches.length === 60 ? '+ ' : ' ') + 'sonuç bulundu'
-      : 'Sonuç bulunamadı';
+      ? matches.length + (matches.length === 60 ? '+ ' : ' ') + (matches.length === 1 ? 'result' : 'results')
+      : 'No results found';
 
     for (const m of matches) {
       const li = document.createElement('li');
@@ -1264,7 +1289,6 @@
   }
 
   function bindEvents() {
-    // Upload controls
     const triggerFilePicker = () => els.fileInput.click();
     els.libAddBtn.addEventListener('click', triggerFilePicker);
     els.uploadZone.addEventListener('click', triggerFilePicker);
@@ -1281,7 +1305,6 @@
       }
     });
 
-    // Global drag & drop
     let dragCounter = 0;
     document.addEventListener('dragenter', (e) => {
       if (e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')) {
@@ -1303,7 +1326,6 @@
       }
     });
 
-    // Themes & Top controls
     els.libThemeToggle.addEventListener('click', toggleQuickDarkMode);
     els.btnThemeQuick.addEventListener('click', toggleQuickDarkMode);
     els.btnBack.addEventListener('click', closeCurrentBook);
@@ -1311,7 +1333,6 @@
     els.btnMiniBookmark.addEventListener('click', toggleMiniBookmarkFromHeader);
     els.jumpBookmarkPill.addEventListener('click', jumpToMiniBookmark);
 
-    // Settings sheet
     els.btnSettings.addEventListener('click', openSettingsSheet);
     els.btnCloseSettings.addEventListener('click', closeAllPanels);
     els.panelBackdrop.addEventListener('click', closeAllPanels);
@@ -1352,7 +1373,6 @@
     els.btnFontDec.addEventListener('click', () => changeFontSize(state.settings.fontSize - 1));
     els.btnFontInc.addEventListener('click', () => changeFontSize(state.settings.fontSize + 1));
 
-    // Drawer controls
     els.btnDrawer.addEventListener('click', () => openDrawer('toc'));
     els.btnCloseDrawer.addEventListener('click', closeAllPanels);
     document.querySelectorAll('.drawer-tab').forEach((tab) => {
@@ -1365,7 +1385,6 @@
     els.btnAddExtraBookmark.addEventListener('click', addExtraBookmark);
     els.btnExportNotes.addEventListener('click', exportNotesMarkdown);
 
-    // Block Quick Action Bar & Note Editor Sheet
     els.btnBlockNote.addEventListener('click', () => {
       if (!state.selectedBlockId) return;
       const block = els.readerContent.querySelector('[data-block-id="' + CSS.escape(state.selectedBlockId) + '"]');
@@ -1412,7 +1431,6 @@
       searchDebounce = setTimeout(() => runSearch(els.bookSearchInput.value), 160);
     });
 
-    // Reader interactions (internal links, paragraph select for notes/bookmark, focus mode)
     els.readerContent.addEventListener('click', (e) => {
       const link = e.target.closest('a[data-epub-path]');
       if (link) {
@@ -1450,7 +1468,6 @@
       }
     });
 
-    // Continuous scroll tracking + subtle auto-hide/show chrome
     window.addEventListener('scroll', () => {
       if (!state.currentBook || els.readerView.hidden) return;
       const y = window.scrollY;
@@ -1474,7 +1491,6 @@
       }
     }, { passive: true });
 
-    // Keyboard shortcuts while reading
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         closeAllPanels();
@@ -1500,8 +1516,13 @@
     });
   }
 
-  // Initialize
-  applySettings(false);
-  bindEvents();
-  renderLibrary();
+  async function init() {
+    applySettings(false);
+    bindEvents();
+    await Storage.initStorageMode();
+    updateModeBadge();
+    await renderLibrary();
+  }
+
+  init();
 })(window);

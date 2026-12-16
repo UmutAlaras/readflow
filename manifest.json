@@ -1,0 +1,9 @@
+{
+  "name": "ReadFlow",
+  "short_name": "ReadFlow",
+  "description": "Minimal, zero-dependency EPUB reader for mobile and desktop",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#FFFFFF",
+  "theme_color": "#FFFFFF"
+}

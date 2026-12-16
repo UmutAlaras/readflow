@@ -1,36 +1,64 @@
-# Okur — Sade EPUB Okuyucu
+# ReadFlow
 
-Mobilde ve bilgisayarda sade, hızlı, sunucusuz çalışan EPUB okuyucu. Yüklediğin kitaplar, kaldığın yer, ayraçların ve notların tamamen kendi tarayıcında (`IndexedDB` + `localStorage`) saklanır; hiçbir sunucuya dosya gönderilmez.
+Minimal, zero-dependency EPUB reader for mobile and desktop — designed for distraction-free continuous vertical reading, a single-tap **Mini Bookmark**, paragraph notes with Markdown export, and optional self-hosted sync across devices.
 
-## Özellikler
+## Features
 
-- **Sonsuz scroll okuma:** Bölümler arası kesintisiz dikey akış, üste sabit ince ilerleme çubuğu, mevcut bölüm adı, `%` ilerleme ve tahmini kalan okuma süresi.
-- **Mini Ayraç + otomatik kaldığın yer:**
-  - Üstteki **Ayraç** simgesine basarak, paragrafa dokunup açılan bardan seçerek ya da doğrudan **paragrafa çift tıklayarak** tam o satıra kırmızı ayraç şeridi koyabilirsin.
-  - Başka bir yere kaydırdığında sağ altta beliren **Ayraca dön** butonuyla tek dokunuşta geri dönersin.
-- **Paragrafa tıkla, not ekle:**
-  - Telefonda veya bilgisayarda herhangi bir paragrafa dokunduğunda açılan hızlı bardan **Not Ekle** diyerek alıntıya bağlı not yazabilirsin.
-  - Not eklenen paragrafın altında sade bir not kartı görünür; dokunarak düzenleyip silebilirsin.
-  - Menüdeki **Notlar** sekmesinden tüm notlarını tek yerde görebilir ve **Markdown (`.md`)** olarak dışa aktarabilirsin.
-- **Monokrom + 4 tema:** Açık, Sepya, Koyu ve Gece (OLED siyah) temaları + tek tık Koyu/Açık geçişi.
-- **Yazı ayarları (`Aa`):** 4 yazı tipi (*Kitap, Sade, Edebi, Rahat*), 14–28 px boyut, satır aralığı ve masaüstü sütun genişliği.
-- **İçindekiler ve kitap içi arama:** Bölüm ağacı, ek ayraçlar ve Türkçe uyumlu metin arama.
+- **Continuous vertical scroll:** Read straight through chapters without page-turn friction, with a thin top progress bar, current chapter label, reading percentage, and estimated time remaining.
+- **Mini Bookmark + Back to bookmark pill:** Tap **Bookmark** in the header (or double-tap any paragraph) to pin a crisp red bookmark ribbon to that exact line. Scroll anywhere in the book and tap the floating **Back to bookmark** pill to jump straight back. Reading position is also saved automatically.
+- **Tap-to-note + Markdown export:** Tap any paragraph on mobile or desktop to attach a note. Notes appear neatly inline below the paragraph, can be reviewed in the **Notes** drawer tab, and export cleanly to `.md`.
+- **4 clean themes:** Light, Sepia, Dark, and pure OLED Black with a quick Light/Dark toggle.
+- **Typography controls (`Aa`):** 4 fonts (*Book, Sans, Literary, Readable*), 14–28 px sizing, line height, and desktop reading width — without losing your reading spot when resizing.
+- **Contents & in-book search:** Full EPUB 2/3 table of contents, extra bookmarks, and instant full-text search.
+- **Zero external runtime dependencies:** Pure HTML/CSS/JS frontend (native `DecompressionStream`) and a single-file Node.js server using built-in modules only.
 
-## Nasıl Kullanılır?
+## Two Ways to Run
 
-- **Bilgisayarda:** `index.html` dosyasını tarayıcıda doğrudan açıp `.epub` dosyanı seç veya pencereye sürükle.
-- **Telefonda (aynı Wi-Fi üzerinden):** `Telefondan-Ac.bat` dosyasını çalıştır; ekranda çıkan `http://192.168.x.x:8080` adresini telefon tarayıcısından aç.
-- **Web'de barındırma:** Tamamen statik HTML/CSS/JS olduğu için GitHub Pages, Cloudflare Pages veya Netlify'a doğrudan yüklenebilir.
+### Option 1: Static / Browser-Only (Zero Setup)
 
-## Klavye Kısayolları (Masaüstü)
+No backend required. Books and reading state live inside your browser (`IndexedDB` + `localStorage`).
 
-- `D`: Açık / Koyu mod geçişi
-- `B`: Bulunduğun yere Mini Ayraç koy / kaldır
-- `G`: Mini Ayraca git
-- `N`: Seçili veya üstteki paragrafa not ekle
-- `T`: İçindekiler menüsünü aç
-- `+` / `-`: Yazı boyutunu büyüt / küçült
+- Open `index.html` directly in your browser and drop an `.epub` file, **or**
+- Host the static files (`index.html`, `manifest.json`, `css/`, `js/`) on GitHub Pages, Cloudflare Pages, or Netlify.
 
-## Lisans
+### Option 2: Self-Hosted Library (Kindle-Like Cross-Device Sync)
+
+Run the built-in Node.js server so your EPUB library, reading progress, Mini Bookmark, and notes stay synced between your phone and computer.
+
+```bash
+node server.js
+```
+
+Or with Docker Compose:
+
+```bash
+docker compose up -d
+```
+
+- Open `http://localhost:8080` (or access your server privately over Tailscale / HTTPS reverse proxy).
+- Drop `.epub` files directly into the `books/` folder on the server, or upload them from the web UI (**Add EPUB**).
+- Reading progress, bookmarks, and notes are saved in `data/state.json`.
+- **Optional authentication:** Set `READFLOW_PASSWORD=your-secret` before starting `server.js` to enable HTTP Basic Auth.
+
+## Environment Variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `HOST` | `0.0.0.0` | Interface to bind |
+| `PORT` | `8080` | HTTP port |
+| `BOOKS_DIR` | `./books` | Directory scanned for `.epub` files |
+| `DATA_DIR` | `./data` | Directory storing `state.json` |
+| `READFLOW_PASSWORD` | *(empty)* | Enables HTTP Basic Auth when set |
+
+## Keyboard Shortcuts (Desktop)
+
+- `D` — Toggle Light / Dark mode
+- `B` — Pin or remove Mini Bookmark at current top paragraph
+- `G` — Jump to Mini Bookmark
+- `N` — Add or edit note on selected / top paragraph
+- `T` — Open Contents drawer
+- `+` / `-` — Adjust font size
+
+## License
 
 [MIT](LICENSE)

@@ -2,9 +2,11 @@
   'use strict';
 
   const root = (global.EpubReader = global.EpubReader || {});
-  const SETTINGS_KEY = 'epub_reader_settings_v1';
-  const STATE_KEY = 'epub_reader_state_v1';
-  const DB_NAME = 'epub_reader_db_v1';
+  const SETTINGS_KEY = 'readflow_settings_v1';
+  const LEGACY_SETTINGS_KEY = 'epub_reader_settings_v1';
+  const STATE_KEY = 'readflow_state_v1';
+  const LEGACY_STATE_KEY = 'epub_reader_state_v1';
+  const DB_NAME = 'readflow_db_v1';
   const STORE_NAME = 'books';
 
   const DEFAULT_SETTINGS = {
@@ -15,11 +17,79 @@
     maxWidth: 680,
   };
 
+  let storageMode = 'local'; // 'local' | 'server'
+  let serverStatesCache = {};
   const memoryBooks = new Map();
+
+  function emptyBookState() {
+    return {
+      lastBlockId: null,
+      lastPercent: 0,
+      updatedAt: 0,
+      miniBookmark: null,
+      extraBookmarks: [],
+      notes: [],
+    };
+  }
+
+  async function initStorageMode() {
+    if (!/^https?:$/i.test(window.location.protocol)) {
+      storageMode = 'local';
+      return storageMode;
+    }
+
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 1600) : null;
+
+    try {
+      const res = await fetch('/api/health', {
+        cache: 'no-store',
+        signal: controller ? controller.signal : undefined,
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.ok && data.mode === 'server') {
+          storageMode = 'server';
+          await syncAllStatesFromServer();
+          return storageMode;
+        }
+      }
+    } catch (_) {
+      // Static hosting without backend API -> stay in local browser mode
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    storageMode = 'local';
+    return storageMode;
+  }
+
+  function getMode() {
+    return storageMode;
+  }
+
+  async function syncAllStatesFromServer() {
+    if (storageMode !== 'server') return {};
+    try {
+      const res = await fetch('/api/state', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && typeof data === 'object') {
+          serverStatesCache = data;
+          try {
+            localStorage.setItem(STATE_KEY, JSON.stringify(data));
+          } catch (_) {}
+          return serverStatesCache;
+        }
+      }
+    } catch (_) {}
+    serverStatesCache = getAllLocalBookStates();
+    return serverStatesCache;
+  }
 
   function getSettings() {
     try {
-      const raw = localStorage.getItem(SETTINGS_KEY);
+      const raw = localStorage.getItem(SETTINGS_KEY) || localStorage.getItem(LEGACY_SETTINGS_KEY);
       if (!raw) return { ...DEFAULT_SETTINGS };
       const parsed = JSON.parse(raw);
       return { ...DEFAULT_SETTINGS, ...parsed };
@@ -34,9 +104,9 @@
     } catch (_) {}
   }
 
-  function getAllBookStates() {
+  function getAllLocalBookStates() {
     try {
-      const raw = localStorage.getItem(STATE_KEY);
+      const raw = localStorage.getItem(STATE_KEY) || localStorage.getItem(LEGACY_STATE_KEY);
       if (!raw) return {};
       return JSON.parse(raw) || {};
     } catch (_) {
@@ -45,33 +115,45 @@
   }
 
   function getBookState(bookId) {
-    const all = getAllBookStates();
-    const base = {
-      lastBlockId: null,
-      lastPercent: 0,
-      updatedAt: 0,
-      miniBookmark: null,
-      extraBookmarks: [],
-      notes: [],
-    };
+    const all = storageMode === 'server' ? serverStatesCache : getAllLocalBookStates();
+    const base = emptyBookState();
     return all[bookId] ? { ...base, ...all[bookId], notes: all[bookId].notes || [] } : base;
   }
 
   function saveBookState(bookId, patch) {
+    const prev = getBookState(bookId);
+    const next = { ...prev, ...patch, updatedAt: Date.now() };
+
+    if (storageMode === 'server') {
+      serverStatesCache[bookId] = next;
+      try {
+        localStorage.setItem(STATE_KEY, JSON.stringify(serverStatesCache));
+      } catch (_) {}
+      fetch('/api/state/' + encodeURIComponent(bookId), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(next),
+        keepalive: true,
+      }).catch(() => {});
+      return next;
+    }
+
     try {
-      const all = getAllBookStates();
-      const prev = getBookState(bookId);
-      all[bookId] = { ...prev, ...patch, updatedAt: Date.now() };
+      const all = getAllLocalBookStates();
+      all[bookId] = next;
       localStorage.setItem(STATE_KEY, JSON.stringify(all));
-      return all[bookId];
+      return next;
     } catch (_) {
-      return null;
+      return next;
     }
   }
 
   function deleteBookState(bookId) {
+    if (storageMode === 'server') {
+      delete serverStatesCache[bookId];
+    }
     try {
-      const all = getAllBookStates();
+      const all = getAllLocalBookStates();
       delete all[bookId];
       localStorage.setItem(STATE_KEY, JSON.stringify(all));
     } catch (_) {}
@@ -112,7 +194,41 @@
     }
   }
 
+  async function uploadLibraryBook(file, arrayBuffer) {
+    if (storageMode !== 'server') {
+      throw new Error('Not in server mode');
+    }
+    const res = await fetch('/api/books/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/epub+zip',
+        'X-Filename': encodeURIComponent(file.name),
+      },
+      body: arrayBuffer,
+    });
+    if (!res.ok) {
+      let msg = 'Upload failed';
+      try {
+        const err = await res.json();
+        if (err && err.error) msg = err.error;
+      } catch (_) {}
+      throw new Error(msg);
+    }
+    return res.json();
+  }
+
   async function listLibraryBooks() {
+    if (storageMode === 'server') {
+      const [booksRes] = await Promise.all([
+        fetch('/api/books', { cache: 'no-store' }),
+        syncAllStatesFromServer(),
+      ]);
+      if (!booksRes.ok) {
+        throw new Error('Failed to load server library');
+      }
+      return booksRes.json();
+    }
+
     try {
       const db = await openDatabase();
       const rows = await new Promise((resolve, reject) => {
@@ -122,7 +238,6 @@
         req.onerror = () => reject(req.error);
       });
       db.close();
-      // Sync into memory cache (without overwriting newer buffers)
       for (const r of rows) {
         memoryBooks.set(r.id, r);
       }
@@ -133,6 +248,16 @@
   }
 
   async function getLibraryBook(bookId) {
+    if (storageMode === 'server') {
+      const books = await listLibraryBooks();
+      const meta = books.find((b) => b.id === bookId);
+      if (!meta) return null;
+      const res = await fetch('/api/books/' + encodeURIComponent(bookId) + '/file', { cache: 'no-store' });
+      if (!res.ok) return null;
+      const buffer = await res.arrayBuffer();
+      return { ...meta, buffer };
+    }
+
     if (memoryBooks.has(bookId)) {
       return memoryBooks.get(bookId);
     }
@@ -153,6 +278,13 @@
   }
 
   async function deleteLibraryBook(bookId) {
+    if (storageMode === 'server') {
+      deleteBookState(bookId);
+      const res = await fetch('/api/books/' + encodeURIComponent(bookId), { method: 'DELETE' });
+      if (!res.ok) throw new Error('Failed to delete book from server');
+      return;
+    }
+
     memoryBooks.delete(bookId);
     deleteBookState(bookId);
     try {
@@ -169,12 +301,15 @@
 
   root.Storage = {
     DEFAULT_SETTINGS,
+    initStorageMode,
+    getMode,
     getSettings,
     saveSettings,
     getBookState,
     saveBookState,
     deleteBookState,
     saveLibraryBook,
+    uploadLibraryBook,
     listLibraryBooks,
     getLibraryBook,
     deleteLibraryBook,
