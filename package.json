@@ -1,10 +1,11 @@
 {
   "name": "readflow",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Minimal, zero-dependency EPUB reader for mobile and desktop with continuous scroll, mini bookmark, notes, and optional self-hosted sync.",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node tests/run-tests.mjs"
   },
   "license": "MIT",
   "engines": {

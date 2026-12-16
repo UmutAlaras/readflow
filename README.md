@@ -1,16 +1,19 @@
 # ReadFlow
 
-Minimal, zero-dependency EPUB reader for mobile and desktop — designed for distraction-free continuous vertical reading, a single-tap **Mini Bookmark**, paragraph notes with Markdown export, and optional self-hosted sync across devices.
+Minimal, zero-dependency EPUB reader for mobile and desktop — built for distraction-free continuous vertical reading, a one-tap **Mini Bookmark**, text highlights, paragraph notes with Markdown export, offline PWA support, and optional self-hosted sync across devices.
 
 ## Features
 
 - **Continuous vertical scroll:** Read straight through chapters without page-turn friction, with a thin top progress bar, current chapter label, reading percentage, and estimated time remaining.
-- **Mini Bookmark + Back to bookmark pill:** Tap **Bookmark** in the header (or double-tap any paragraph) to pin a crisp red bookmark ribbon to that exact line. Scroll anywhere in the book and tap the floating **Back to bookmark** pill to jump straight back. Reading position is also saved automatically.
-- **Tap-to-note + Markdown export:** Tap any paragraph on mobile or desktop to attach a note. Notes appear neatly inline below the paragraph, can be reviewed in the **Notes** drawer tab, and export cleanly to `.md`.
-- **4 clean themes:** Light, Sepia, Dark, and pure OLED Black with a quick Light/Dark toggle.
-- **Typography controls (`Aa`):** 4 fonts (*Book, Sans, Literary, Readable*), 14–28 px sizing, line height, and desktop reading width — without losing your reading spot when resizing.
-- **Contents & in-book search:** Full EPUB 2/3 table of contents, extra bookmarks, and instant full-text search.
-- **Zero external runtime dependencies:** Pure HTML/CSS/JS frontend (native `DecompressionStream`) and a single-file Node.js server using built-in modules only.
+- **Mini Bookmark + Back to bookmark pill:** Tap **Bookmark** in the header (or double-tap any paragraph) to pin a crisp red bookmark ribbon to that exact line. Scroll anywhere in the book and tap the floating **Back to bookmark** pill to jump straight back.
+- **Highlights & tap-to-note + Markdown export:**
+  - Select any phrase to **Highlight** it right inside the text.
+  - Tap any paragraph on mobile or desktop to attach a note.
+  - Review all highlights and notes in the **Notes** drawer tab and export everything cleanly as Markdown (`.md`).
+- **Offline PWA:** Installable on mobile home screens (`manifest.json` + `sw.js`). Opened books and the app shell remain cached offline.
+- **Cross-device sync:** Reading progress, bookmarks, highlights, notes, and custom book titles/authors sync across devices in server mode — with a live **Jump** prompt when another device reads ahead.
+- **Library management:** Recently-read-first shelf sorting, `All / Reading / Finished` filters, title/author search, inline metadata editing, delete confirmation, JSON backup/restore, and a 1-click public-domain sample book.
+- **4 clean themes & typography controls:** Light, Sepia, Dark, and pure OLED Black; 4 fonts (*Book, Sans, Literary, Readable*), 14–28 px sizing, line height, and desktop reading width.
 
 ## Two Ways to Run
 
@@ -18,12 +21,11 @@ Minimal, zero-dependency EPUB reader for mobile and desktop — designed for dis
 
 No backend required. Books and reading state live inside your browser (`IndexedDB` + `localStorage`).
 
-- Open `index.html` directly in your browser and drop an `.epub` file, **or**
-- Host the static files (`index.html`, `manifest.json`, `css/`, `js/`) on GitHub Pages, Cloudflare Pages, or Netlify.
+- Open `index.html` directly in your browser (or deploy `index.html`, `manifest.json`, `sw.js`, `icons/`, `css/`, `js/` to GitHub Pages, Cloudflare Pages, or Netlify).
 
 ### Option 2: Self-Hosted Library (Kindle-Like Cross-Device Sync)
 
-Run the built-in Node.js server so your EPUB library, reading progress, Mini Bookmark, and notes stay synced between your phone and computer.
+Run the built-in Node.js server so your EPUB library, reading progress, Mini Bookmark, highlights, and notes stay synced between your phone and computer.
 
 ```bash
 node server.js
@@ -36,8 +38,8 @@ docker compose up -d
 ```
 
 - Open `http://localhost:8080` (or access your server privately over Tailscale / HTTPS reverse proxy).
-- Drop `.epub` files directly into the `books/` folder on the server, or upload them from the web UI (**Add EPUB**).
-- Reading progress, bookmarks, and notes are saved in `data/state.json`.
+- Drop `.epub` files directly into `books/` on the server, or upload them from the web UI (**Add EPUB**).
+- Reading state is stored in `data/state.json`.
 - **Optional authentication:** Set `READFLOW_PASSWORD=your-secret` before starting `server.js` to enable HTTP Basic Auth.
 
 ## Environment Variables
@@ -49,6 +51,12 @@ docker compose up -d
 | `BOOKS_DIR` | `./books` | Directory scanned for `.epub` files |
 | `DATA_DIR` | `./data` | Directory storing `state.json` |
 | `READFLOW_PASSWORD` | *(empty)* | Enables HTTP Basic Auth when set |
+
+## Tests
+
+```bash
+npm test
+```
 
 ## Keyboard Shortcuts (Desktop)
 

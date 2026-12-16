@@ -29,6 +29,21 @@
       miniBookmark: null,
       extraBookmarks: [],
       notes: [],
+      highlights: [],
+      customMeta: null,
+    };
+  }
+
+  function normalizeBookState(raw) {
+    const base = emptyBookState();
+    if (!raw || typeof raw !== 'object') return base;
+    return {
+      ...base,
+      ...raw,
+      extraBookmarks: Array.isArray(raw.extraBookmarks) ? raw.extraBookmarks : [],
+      notes: Array.isArray(raw.notes) ? raw.notes : [],
+      highlights: Array.isArray(raw.highlights) ? raw.highlights : [],
+      customMeta: raw.customMeta && typeof raw.customMeta === 'object' ? raw.customMeta : null,
     };
   }
 
@@ -87,6 +102,31 @@
     return serverStatesCache;
   }
 
+  async function checkRemoteState(bookId) {
+    if (storageMode !== 'server' || !bookId) return { changed: false, remoteState: null };
+    const prevLocal = getBookState(bookId);
+    const prevUpdated = Number(prevLocal.updatedAt || 0);
+    try {
+      const res = await fetch('/api/state', { cache: 'no-store' });
+      if (!res.ok) return { changed: false, remoteState: null };
+      const data = await res.json();
+      if (!data || typeof data !== 'object') return { changed: false, remoteState: null };
+
+      serverStatesCache = data;
+      try {
+        localStorage.setItem(STATE_KEY, JSON.stringify(data));
+      } catch (_) {}
+
+      const remoteRaw = data[bookId];
+      if (!remoteRaw) return { changed: false, remoteState: null };
+      const remoteState = normalizeBookState(remoteRaw);
+      const changed = Number(remoteState.updatedAt || 0) > prevUpdated + 500;
+      return { changed, remoteState, previousState: prevLocal };
+    } catch (_) {
+      return { changed: false, remoteState: null };
+    }
+  }
+
   function getSettings() {
     try {
       const raw = localStorage.getItem(SETTINGS_KEY) || localStorage.getItem(LEGACY_SETTINGS_KEY);
@@ -116,25 +156,26 @@
 
   function getBookState(bookId) {
     const all = storageMode === 'server' ? serverStatesCache : getAllLocalBookStates();
-    const base = emptyBookState();
-    return all[bookId] ? { ...base, ...all[bookId], notes: all[bookId].notes || [] } : base;
+    return normalizeBookState(all[bookId]);
   }
 
-  function saveBookState(bookId, patch) {
+  function saveBookState(bookId, patch, syncRemote) {
     const prev = getBookState(bookId);
-    const next = { ...prev, ...patch, updatedAt: Date.now() };
+    const next = normalizeBookState({ ...prev, ...patch, updatedAt: Date.now() });
 
     if (storageMode === 'server') {
       serverStatesCache[bookId] = next;
       try {
         localStorage.setItem(STATE_KEY, JSON.stringify(serverStatesCache));
       } catch (_) {}
-      fetch('/api/state/' + encodeURIComponent(bookId), {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(next),
-        keepalive: true,
-      }).catch(() => {});
+      if (syncRemote !== false) {
+        fetch('/api/state/' + encodeURIComponent(bookId), {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(next),
+          keepalive: true,
+        }).catch(() => {});
+      }
       return next;
     }
 
@@ -157,6 +198,58 @@
       delete all[bookId];
       localStorage.setItem(STATE_KEY, JSON.stringify(all));
     } catch (_) {}
+  }
+
+  function exportAllBackup() {
+    const states = storageMode === 'server' ? { ...serverStatesCache } : getAllLocalBookStates();
+    return {
+      app: 'ReadFlow',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      settings: getSettings(),
+      states,
+    };
+  }
+
+  async function importAllBackup(backupObj) {
+    if (!backupObj || typeof backupObj !== 'object' || !backupObj.states || typeof backupObj.states !== 'object') {
+      throw new Error('Invalid ReadFlow backup file');
+    }
+
+    if (backupObj.settings && typeof backupObj.settings === 'object') {
+      saveSettings({ ...getSettings(), ...backupObj.settings });
+    }
+
+    const incomingStates = backupObj.states;
+    const currentAll = storageMode === 'server' ? { ...serverStatesCache } : getAllLocalBookStates();
+    let count = 0;
+
+    for (const [bookId, rawState] of Object.entries(incomingStates)) {
+      if (!rawState || typeof rawState !== 'object') continue;
+      const incoming = normalizeBookState(rawState);
+      const existing = normalizeBookState(currentAll[bookId]);
+      // Keep whichever is newer, or merge notes/highlights if incoming has data
+      const merged = Number(incoming.updatedAt || 0) >= Number(existing.updatedAt || 0)
+        ? incoming
+        : existing;
+      currentAll[bookId] = merged;
+      count++;
+
+      if (storageMode === 'server') {
+        serverStatesCache[bookId] = merged;
+        await fetch('/api/state/' + encodeURIComponent(bookId), {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(merged),
+        }).catch(() => {});
+      }
+    }
+
+    try {
+      localStorage.setItem(STATE_KEY, JSON.stringify(currentAll));
+    } catch (_) {}
+
+    return count;
   }
 
   function openDatabase() {
@@ -194,7 +287,7 @@
     }
   }
 
-  async function uploadLibraryBook(file, arrayBuffer) {
+  async function uploadLibraryBook(fileName, arrayBuffer) {
     if (storageMode !== 'server') {
       throw new Error('Not in server mode');
     }
@@ -202,7 +295,7 @@
       method: 'POST',
       headers: {
         'Content-Type': 'application/epub+zip',
-        'X-Filename': encodeURIComponent(file.name),
+        'X-Filename': encodeURIComponent(fileName),
       },
       body: arrayBuffer,
     });
@@ -252,7 +345,7 @@
       const books = await listLibraryBooks();
       const meta = books.find((b) => b.id === bookId);
       if (!meta) return null;
-      const res = await fetch('/api/books/' + encodeURIComponent(bookId) + '/file', { cache: 'no-store' });
+      const res = await fetch('/api/books/' + encodeURIComponent(bookId) + '/file');
       if (!res.ok) return null;
       const buffer = await res.arrayBuffer();
       return { ...meta, buffer };
@@ -303,11 +396,15 @@
     DEFAULT_SETTINGS,
     initStorageMode,
     getMode,
+    syncAllStatesFromServer,
+    checkRemoteState,
     getSettings,
     saveSettings,
     getBookState,
     saveBookState,
     deleteBookState,
+    exportAllBackup,
+    importAllBackup,
     saveLibraryBook,
     uploadLibraryBook,
     listLibraryBooks,

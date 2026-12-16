@@ -308,10 +308,23 @@ function readAllState() {
   }
 }
 
-function writeAllState(stateObj) {
-  const tmpFile = STATE_FILE + '.tmp';
+let stateWriteChain = Promise.resolve();
+
+function writeAllStateSync(stateObj) {
+  const tmpFile = `${STATE_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(stateObj, null, 2), 'utf8');
   fs.renameSync(tmpFile, STATE_FILE);
+}
+
+function mutateState(mutatorFn) {
+  const next = stateWriteChain.then(() => {
+    const allState = readAllState();
+    const result = mutatorFn(allState);
+    writeAllStateSync(allState);
+    return result;
+  });
+  stateWriteChain = next.catch(() => {});
+  return next;
 }
 
 function sendJson(res, status, data) {
@@ -371,8 +384,8 @@ function checkAuth(req) {
 }
 
 function isAllowedStaticPath(relPath) {
-  if (relPath === 'index.html' || relPath === 'manifest.json') return true;
-  if (relPath.startsWith('css/') || relPath.startsWith('js/')) {
+  if (relPath === 'index.html' || relPath === 'manifest.json' || relPath === 'sw.js') return true;
+  if (relPath.startsWith('css/') || relPath.startsWith('js/') || relPath.startsWith('icons/')) {
     return !relPath.includes('..') && !path.basename(relPath).startsWith('.');
   }
   return false;
@@ -399,7 +412,7 @@ const server = http.createServer(async (req, res) => {
 
     // API: Health
     if (method === 'GET' && pathname === '/api/health') {
-      sendJson(res, 200, { ok: true, mode: 'server', version: '1.0.0' });
+      sendJson(res, 200, { ok: true, mode: 'server', version: '1.1.0' });
       return;
     }
 
@@ -445,9 +458,16 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (method === 'GET' && subAction === 'file') {
+        const etag = `W/"${found.meta.size}-${found.meta.addedAt}"`;
+        if (req.headers['if-none-match'] === etag) {
+          res.writeHead(304, { ETag: etag, 'Cache-Control': 'private, max-age=3600' });
+          res.end();
+          return;
+        }
         res.writeHead(200, {
           'Content-Type': 'application/epub+zip',
           'Content-Length': found.meta.size,
+          ETag: etag,
           'Cache-Control': 'private, max-age=3600',
         });
         fs.createReadStream(found.fullPath).pipe(res);
@@ -460,9 +480,16 @@ const server = http.createServer(async (req, res) => {
           res.end();
           return;
         }
+        const etag = `W/"cov-${found.coverBytes.length}-${found.meta.addedAt}"`;
+        if (req.headers['if-none-match'] === etag) {
+          res.writeHead(304, { ETag: etag, 'Cache-Control': 'public, max-age=86400' });
+          res.end();
+          return;
+        }
         res.writeHead(200, {
           'Content-Type': found.coverMime || 'image/jpeg',
           'Content-Length': found.coverBytes.length,
+          ETag: etag,
           'Cache-Control': 'public, max-age=86400',
         });
         res.end(found.coverBytes);
@@ -474,11 +501,10 @@ const server = http.createServer(async (req, res) => {
           fs.unlinkSync(found.fullPath);
         }
         bookMetaCache.delete(found.meta.fileName);
-        const allState = readAllState();
-        if (allState[bookId]) {
-          delete allState[bookId];
-          writeAllState(allState);
-        }
+        await mutateState((allState) => {
+          if (allState[bookId]) delete allState[bookId];
+          return true;
+        });
         sendJson(res, 200, { ok: true });
         return;
       }
@@ -505,10 +531,11 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: 'State must be an object' });
         return;
       }
-      const allState = readAllState();
-      allState[bookId] = { ...nextBookState, updatedAt: Date.now() };
-      writeAllState(allState);
-      sendJson(res, 200, allState[bookId]);
+      const savedState = await mutateState((allState) => {
+        allState[bookId] = { ...nextBookState, updatedAt: Date.now() };
+        return allState[bookId];
+      });
+      sendJson(res, 200, savedState);
       return;
     }
 

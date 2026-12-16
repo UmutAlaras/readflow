@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Syntax check
+        run: |
+          node --check server.js
+          node --check sw.js
+          node --check js/zip.js
+          node --check js/epub.js
+          node --check js/storage.js
+          node --check js/app.js
+          node --check tests/run-tests.mjs
+      - name: Run integration tests
+        run: npm test

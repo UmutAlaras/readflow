@@ -29,12 +29,22 @@
     lastScrollY: 0,
     isRestoringScroll: false,
     selectedBlockId: null,
+    pendingSelection: null, // { blockId, startOffset, endOffset, text }
+    activeHighlightId: null,
     editingNoteBlockId: null,
+    editingMetaBook: null,
+    pendingDeleteBook: null,
+    remoteJumpTarget: null,
+    lastSyncCheckAt: 0,
     selectionScrollY: 0,
+    libraryFilter: 'all',
+    libraryQuery: '',
+    totalLibraryCount: 0,
   };
 
   const els = {
     fileInput: document.getElementById('file-input'),
+    backupFileInput: document.getElementById('backup-file-input'),
     dropOverlay: document.getElementById('drop-overlay'),
     libraryView: document.getElementById('library-view'),
     readerView: document.getElementById('reader-view'),
@@ -44,8 +54,15 @@
     libAddBtn: document.getElementById('lib-add-btn'),
     uploadZone: document.getElementById('upload-zone'),
     bookCount: document.getElementById('book-count'),
+    libraryControls: document.getElementById('library-controls'),
+    librarySearch: document.getElementById('library-search'),
     bookGrid: document.getElementById('book-grid'),
     emptyLibrary: document.getElementById('empty-library'),
+    emptyLibraryTitle: document.getElementById('empty-library-title'),
+    emptyLibrarySub: document.getElementById('empty-library-sub'),
+    btnSampleBook: document.getElementById('btn-sample-book'),
+    btnBackupExport: document.getElementById('btn-backup-export'),
+    btnBackupImport: document.getElementById('btn-backup-import'),
 
     topProgressFill: document.getElementById('top-progress-fill'),
     readerHeader: document.getElementById('reader-header'),
@@ -62,7 +79,14 @@
     btnEndBack: document.getElementById('btn-end-back'),
     jumpBookmarkPill: document.getElementById('jump-bookmark-pill'),
     jumpBookmarkPct: document.getElementById('jump-bookmark-pct'),
+    syncBanner: document.getElementById('sync-banner'),
+    syncBannerText: document.getElementById('sync-banner-text'),
+    btnSyncJump: document.getElementById('btn-sync-jump'),
+    btnSyncDismiss: document.getElementById('btn-sync-dismiss'),
     blockActionBar: document.getElementById('block-action-bar'),
+    btnBlockHighlight: document.getElementById('btn-block-highlight'),
+    btnBlockHighlightLabel: document.getElementById('btn-block-highlight-label'),
+    sepBlockHighlight: document.getElementById('sep-block-highlight'),
     btnBlockNote: document.getElementById('btn-block-note'),
     btnBlockNoteLabel: document.getElementById('btn-block-note-label'),
     btnBlockBookmark: document.getElementById('btn-block-bookmark'),
@@ -90,6 +114,19 @@
     btnNoteDelete: document.getElementById('btn-note-delete'),
     btnNoteCancel: document.getElementById('btn-note-cancel'),
     btnNoteSave: document.getElementById('btn-note-save'),
+
+    editBookSheet: document.getElementById('edit-book-sheet'),
+    btnCloseEditBook: document.getElementById('btn-close-edit-book'),
+    editBookTitle: document.getElementById('edit-book-title'),
+    editBookAuthor: document.getElementById('edit-book-author'),
+    btnEditBookReset: document.getElementById('btn-edit-book-reset'),
+    btnEditBookCancel: document.getElementById('btn-edit-book-cancel'),
+    btnEditBookSave: document.getElementById('btn-edit-book-save'),
+
+    confirmModal: document.getElementById('confirm-modal'),
+    confirmBookName: document.getElementById('confirm-book-name'),
+    btnConfirmCancel: document.getElementById('btn-confirm-cancel'),
+    btnConfirmRemove: document.getElementById('btn-confirm-remove'),
 
     navDrawer: document.getElementById('nav-drawer'),
     btnCloseDrawer: document.getElementById('btn-close-drawer'),
@@ -130,8 +167,8 @@
     els.storageModeBadge.classList.toggle('is-server', isServer);
     els.storageModeBadge.textContent = isServer ? 'Server synced' : 'Local browser';
     els.uploadZoneDesc.textContent = isServer
-      ? 'Books are stored on your server — reading progress, bookmarks, and notes sync across devices.'
-      : 'Books stay in your browser — reading progress, bookmarks, and notes are saved locally.';
+      ? 'Books live on your server — reading progress, bookmarks, highlights, and notes sync across devices.'
+      : 'Books stay in your browser — reading progress, bookmarks, highlights, and notes are saved locally.';
   }
 
   function applySettings(preserveReadingPosition) {
@@ -189,8 +226,16 @@
   }
 
   // =========================================================================
-  // LIBRARY
+  // LIBRARY (SORTED BY RECENTLY READ + FILTER + METADATA EDIT + SAFE DELETE)
   // =========================================================================
+
+  function getDisplayBookMeta(book, bState) {
+    const custom = bState && bState.customMeta;
+    return {
+      title: (custom && custom.title) ? custom.title : book.title,
+      author: (custom && custom.author) ? custom.author : (book.author || 'Unknown Author'),
+    };
+  }
 
   async function renderLibrary() {
     let books = [];
@@ -201,18 +246,51 @@
       showToast('Failed to load library');
     }
 
-    els.bookCount.textContent = books.length + (books.length === 1 ? ' book' : ' books');
+    const enriched = books.map((book) => {
+      const bState = Storage.getBookState(book.id);
+      const display = getDisplayBookMeta(book, bState);
+      const pct = Math.round(bState.lastPercent || 0);
+      const sortScore = Math.max(Number(bState.updatedAt || 0), Number(book.addedAt || 0));
+      return { book, bState, display, pct, sortScore };
+    });
+
+    enriched.sort((a, b) => b.sortScore - a.sortScore);
+    state.totalLibraryCount = enriched.length;
+    els.libraryControls.hidden = enriched.length === 0;
+
+    const q = (state.libraryQuery || '').trim().toLocaleLowerCase();
+    const filtered = enriched.filter((entry) => {
+      if (state.libraryFilter === 'reading' && !(entry.pct > 0 && entry.pct < 98)) return false;
+      if (state.libraryFilter === 'finished' && entry.pct < 98) return false;
+      if (q) {
+        const hay = (entry.display.title + ' ' + entry.display.author).toLocaleLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    els.bookCount.textContent = filtered.length === enriched.length
+      ? enriched.length + (enriched.length === 1 ? ' book' : ' books')
+      : filtered.length + ' / ' + enriched.length + ' books';
+
     els.bookGrid.innerHTML = '';
 
-    if (!books.length) {
+    if (!filtered.length) {
       els.emptyLibrary.hidden = false;
+      if (enriched.length > 0) {
+        els.emptyLibraryTitle.textContent = 'No matching books.';
+        els.emptyLibrarySub.textContent = 'Try clearing the filter or search query.';
+        els.btnSampleBook.hidden = true;
+      } else {
+        els.emptyLibraryTitle.textContent = 'No books yet.';
+        els.emptyLibrarySub.textContent = 'Add an .epub file above to start reading, or test ReadFlow with a short public-domain classic.';
+        els.btnSampleBook.hidden = false;
+      }
       return;
     }
     els.emptyLibrary.hidden = true;
 
-    for (const book of books) {
-      const bState = Storage.getBookState(book.id);
-      const pct = Math.round(bState.lastPercent || 0);
+    for (const { book, bState, display, pct } of filtered) {
       const hasMini = !!bState.miniBookmark;
 
       const card = document.createElement('div');
@@ -225,13 +303,13 @@
       if (coverSrc) {
         const img = document.createElement('img');
         img.src = coverSrc;
-        img.alt = book.title;
+        img.alt = display.title;
         img.loading = 'lazy';
         coverWrap.appendChild(img);
       } else {
         const fb = document.createElement('span');
         fb.className = 'book-cover-fallback';
-        fb.textContent = book.title;
+        fb.textContent = display.title;
         coverWrap.appendChild(fb);
       }
 
@@ -241,10 +319,10 @@
       const topInfo = document.createElement('div');
       const titleEl = document.createElement('div');
       titleEl.className = 'book-card-title';
-      titleEl.textContent = book.title;
+      titleEl.textContent = display.title;
       const authorEl = document.createElement('div');
       authorEl.className = 'book-card-author';
-      authorEl.textContent = book.author || 'Unknown Author';
+      authorEl.textContent = display.author;
       topInfo.append(titleEl, authorEl);
 
       const meta = document.createElement('div');
@@ -259,22 +337,22 @@
       const stats = document.createElement('div');
       stats.className = 'book-card-stats';
       const pctLabel = document.createElement('span');
-      pctLabel.textContent = pct > 0 ? pct + '% read' : 'New';
+      pctLabel.textContent = pct >= 98 ? 'Finished' : pct > 0 ? pct + '% read' : 'New';
       stats.appendChild(pctLabel);
 
-      const notesCount = (bState.notes || []).length;
-      if (hasMini || notesCount > 0) {
+      const annotationsCount = (bState.notes || []).length + (bState.highlights || []).length;
+      if (hasMini || annotationsCount > 0) {
         const rightBadges = document.createElement('span');
         rightBadges.className = 'book-card-badges';
-        if (notesCount > 0) {
+        if (annotationsCount > 0) {
           const noteBadge = document.createElement('span');
-          noteBadge.textContent = notesCount + (notesCount === 1 ? ' note' : ' notes');
+          noteBadge.textContent = annotationsCount + (annotationsCount === 1 ? ' note' : ' notes');
           rightBadges.appendChild(noteBadge);
         }
         if (hasMini) {
           const bmBadge = document.createElement('span');
           bmBadge.className = 'mini-badge-inline';
-          bmBadge.textContent = (notesCount > 0 ? ' · ' : '') + Math.round(bState.miniBookmark.percent || 0) + '% pin';
+          bmBadge.textContent = (annotationsCount > 0 ? ' · ' : '') + Math.round(bState.miniBookmark.percent || 0) + '% pin';
           rightBadges.appendChild(bmBadge);
         }
         stats.appendChild(rightBadges);
@@ -283,24 +361,33 @@
       meta.append(bar, stats);
       info.append(topInfo, meta);
 
+      const cardActions = document.createElement('div');
+      cardActions.className = 'book-card-actions';
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'book-edit-btn';
+      editBtn.title = 'Edit title or author';
+      editBtn.setAttribute('aria-label', 'Edit ' + display.title);
+      editBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>';
+      editBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openEditBookSheet(book, bState);
+      });
+
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'book-delete-btn';
       delBtn.title = 'Remove from library';
-      delBtn.setAttribute('aria-label', 'Remove ' + book.title);
+      delBtn.setAttribute('aria-label', 'Remove ' + display.title);
       delBtn.textContent = '×';
-      delBtn.addEventListener('click', async (e) => {
+      delBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        try {
-          await Storage.deleteLibraryBook(book.id);
-          await renderLibrary();
-          showToast('Removed from library');
-        } catch (err) {
-          showToast('Could not remove book');
-        }
+        openDeleteConfirm(book, display.title);
       });
 
-      card.append(coverWrap, info, delBtn);
+      cardActions.append(editBtn, delBtn);
+      card.append(coverWrap, info, cardActions);
 
       const openHandler = () => openStoredBook(book.id);
       card.addEventListener('click', openHandler);
@@ -313,6 +400,54 @@
 
       els.bookGrid.appendChild(card);
     }
+  }
+
+  function openDeleteConfirm(book, displayTitle) {
+    closeAllPanels();
+    state.pendingDeleteBook = { id: book.id, title: displayTitle };
+    els.confirmBookName.textContent = displayTitle;
+    els.panelBackdrop.hidden = false;
+    els.confirmModal.hidden = false;
+  }
+
+  function openEditBookSheet(book, bState) {
+    closeAllPanels();
+    const display = getDisplayBookMeta(book, bState);
+    state.editingMetaBook = book;
+    els.editBookTitle.value = display.title;
+    els.editBookAuthor.value = display.author;
+    els.panelBackdrop.hidden = false;
+    els.editBookSheet.hidden = false;
+    setTimeout(() => els.editBookTitle.focus(), 50);
+  }
+
+  async function saveEditBookMetadata() {
+    if (!state.editingMetaBook) return;
+    const book = state.editingMetaBook;
+    const title = els.editBookTitle.value.trim();
+    const author = els.editBookAuthor.value.trim();
+    if (!title) {
+      showToast('Title cannot be empty');
+      els.editBookTitle.focus();
+      return;
+    }
+    Storage.saveBookState(book.id, {
+      customMeta: {
+        title,
+        author: author || 'Unknown Author',
+      },
+    });
+    closeAllPanels();
+    await renderLibrary();
+    showToast('Book details updated');
+  }
+
+  async function resetEditBookMetadata() {
+    if (!state.editingMetaBook) return;
+    Storage.saveBookState(state.editingMetaBook.id, { customMeta: null });
+    closeAllPanels();
+    await renderLibrary();
+    showToast('Book details reset');
   }
 
   async function handleFiles(fileList) {
@@ -330,7 +465,7 @@
       for (const file of files) {
         const buffer = await file.arrayBuffer();
         if (isServer) {
-          const uploaded = await Storage.uploadLibraryBook(file, buffer);
+          const uploaded = await Storage.uploadLibraryBook(file.name, buffer);
           if (files.length === 1) {
             lastOpenedParsed = await Epub.parseEpub(buffer, uploaded.fileName, uploaded.id);
           }
@@ -387,11 +522,189 @@
   }
 
   // =========================================================================
+  // IN-MEMORY PUBLIC-DOMAIN SAMPLE EPUB BUILDER (ZERO DEPENDENCIES)
+  // =========================================================================
+
+  const CRC_TABLE = (() => {
+    const tbl = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) {
+        c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      }
+      tbl[n] = c >>> 0;
+    }
+    return tbl;
+  })();
+
+  function crc32(bytes) {
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) {
+      c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  function buildStoredZip(files) {
+    const enc = new TextEncoder();
+    const localChunks = [];
+    const centralChunks = [];
+    let offset = 0;
+
+    for (const file of files) {
+      const nameBytes = enc.encode(file.name);
+      const dataBytes = typeof file.data === 'string' ? enc.encode(file.data) : file.data;
+      const crc = crc32(dataBytes);
+
+      const lh = new Uint8Array(30 + nameBytes.length);
+      const lv = new DataView(lh.buffer);
+      lv.setUint32(0, 0x04034b50, true);
+      lv.setUint16(4, 20, true);
+      lv.setUint16(8, 0, true); // stored
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, dataBytes.length, true);
+      lv.setUint32(22, dataBytes.length, true);
+      lv.setUint16(26, nameBytes.length, true);
+      lh.set(nameBytes, 30);
+
+      localChunks.push(lh, dataBytes);
+
+      const ch = new Uint8Array(46 + nameBytes.length);
+      const cv = new DataView(ch.buffer);
+      cv.setUint32(0, 0x02014b50, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, dataBytes.length, true);
+      cv.setUint32(24, dataBytes.length, true);
+      cv.setUint16(28, nameBytes.length, true);
+      cv.setUint32(42, offset, true);
+      ch.set(nameBytes, 46);
+
+      centralChunks.push(ch);
+      offset += lh.length + dataBytes.length;
+    }
+
+    const cdSize = centralChunks.reduce((sum, a) => sum + a.length, 0);
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(8, files.length, true);
+    ev.setUint16(10, files.length, true);
+    ev.setUint32(12, cdSize, true);
+    ev.setUint32(16, offset, true);
+
+    const totalLen = offset + cdSize + eocd.length;
+    const out = new Uint8Array(totalLen);
+    let pos = 0;
+    for (const c of localChunks) { out.set(c, pos); pos += c.length; }
+    for (const c of centralChunks) { out.set(c, pos); pos += c.length; }
+    out.set(eocd, pos);
+    return out.buffer;
+  }
+
+  async function loadSampleBook() {
+    const sampleFiles = [
+      { name: 'mimetype', data: 'application/epub+zip' },
+      {
+        name: 'META-INF/container.xml',
+        data: '<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+      },
+      {
+        name: 'OEBPS/content.opf',
+        data: '<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Meditations (Sample Excerpts)</dc:title><dc:creator>Marcus Aurelius</dc:creator><dc:language>en</dc:language></metadata><manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/></manifest><spine toc="ncx"><itemref idref="ch1"/><itemref idref="ch2"/></spine></package>',
+      },
+      {
+        name: 'OEBPS/toc.ncx',
+        data: '<?xml version="1.0" encoding="UTF-8"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><navMap><navPoint id="p1" playOrder="1"><navLabel><text>Book II — Morning Reflections</text></navLabel><content src="ch1.xhtml"/></navPoint><navPoint id="p2" playOrder="2"><navLabel><text>Book IV — The Inner Citadel</text></navLabel><content src="ch2.xhtml"/></navPoint></navMap></ncx>',
+      },
+      {
+        name: 'OEBPS/ch1.xhtml',
+        data: '<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Book II — Morning Reflections</h1><p>Begin the morning by saying to yourself, I shall meet with the busybody, the ungrateful, arrogant, deceitful, envious, unsocial. All these things happen to them by reason of their ignorance of what is good and evil.</p><p>You have power over your mind — not outside events. Realize this, and you will find strength.</p><p>Try tapping any paragraph to pin a red Mini Bookmark, select a phrase to highlight it, or attach your own note. Everything stays saved locally or syncs if you run ReadFlow on your own server.</p></body></html>',
+      },
+      {
+        name: 'OEBPS/ch2.xhtml',
+        data: '<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Book IV — The Inner Citadel</h1><p>Nowhere either with more quiet or more freedom from trouble does a man retire than into his own soul, particularly when he has within him such thoughts that by looking into them he is immediately in perfect tranquility.</p><p>Waste no more time arguing about what a good man should be. Be one.</p><p>The happiness of your life depends upon the quality of your thoughts: therefore, guard accordingly, and take care that you entertain no notions unsuitable to virtue and reasonable nature.</p></body></html>',
+      },
+    ];
+
+    const buffer = buildStoredZip(sampleFiles);
+    const fileName = 'Marcus Aurelius - Meditations (Sample).epub';
+    const isServer = Storage.getMode() === 'server';
+    showLoading(true, 'Loading sample book...');
+    try {
+      if (isServer) {
+        const uploaded = await Storage.uploadLibraryBook(fileName, buffer);
+        const parsed = await Epub.parseEpub(buffer, uploaded.fileName, uploaded.id);
+        await renderLibrary();
+        openParsedBook(parsed);
+      } else {
+        const parsed = await Epub.parseEpub(buffer, fileName);
+        await Storage.saveLibraryBook({
+          id: parsed.id,
+          fileName,
+          title: parsed.title,
+          author: parsed.author,
+          coverDataUrl: parsed.coverDataUrl,
+          totalWords: parsed.totalWords,
+          addedAt: Date.now(),
+          buffer,
+        });
+        await renderLibrary();
+        openParsedBook(parsed);
+      }
+    } catch (err) {
+      console.error(err);
+      showToast('Failed to open sample book');
+    } finally {
+      showLoading(false);
+    }
+  }
+
+  // =========================================================================
+  // BACKUP EXPORT & RESTORE
+  // =========================================================================
+
+  function exportBackupJson() {
+    const payload = Storage.exportAllBackup();
+    const json = JSON.stringify(payload, null, 2);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'readflow-backup-' + stamp + '.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('Backup downloaded');
+  }
+
+  async function importBackupFile(file) {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const count = await Storage.importAllBackup(parsed);
+      state.settings = Storage.getSettings();
+      applySettings(false);
+      await renderLibrary();
+      showToast('Restored state for ' + count + (count === 1 ? ' book' : ' books'));
+    } catch (err) {
+      console.error(err);
+      showToast('Invalid backup file');
+    }
+  }
+
+  // =========================================================================
   // READER & CONTINUOUS SCROLL
   // =========================================================================
 
   function closeCurrentBook() {
     clearBlockSelection();
+    hideSyncBanner();
     closeAllPanels();
     if (state.currentBook) {
       state.currentBook.dispose();
@@ -409,24 +722,33 @@
     renderLibrary();
   }
 
+  function applyReaderHeaderTitle() {
+    if (!state.currentBook) return;
+    const display = getDisplayBookMeta(state.currentBook, state.bookState);
+    els.readerTitle.textContent = display.title;
+  }
+
   function openParsedBook(book) {
     if (state.currentBook) {
       state.currentBook.dispose();
     }
     clearBlockSelection();
+    hideSyncBanner();
     closeAllPanels();
     state.currentBook = book;
     state.bookState = Storage.getBookState(book.id);
+    state.lastSyncCheckAt = Date.now();
 
     els.libraryView.hidden = true;
     els.readerView.hidden = false;
     els.readerView.classList.remove('chrome-hidden');
-    els.readerTitle.textContent = book.title;
-    els.readerSubtitle.textContent = book.author;
+    applyReaderHeaderTitle();
+    els.readerSubtitle.textContent = getDisplayBookMeta(book, state.bookState).author;
 
     renderChapters(book);
     renderToc(book);
     applyMiniBookmarkVisual();
+    applyHighlightsVisual();
     applyNotesVisual();
     renderBookmarksDrawer();
     renderNotesDrawer();
@@ -570,7 +892,7 @@
     els.topProgressFill.style.width = pct.toFixed(2) + '%';
 
     const ch = getCurrentChapter();
-    const chTitle = ch ? ch.title : state.currentBook.title;
+    const chTitle = ch ? ch.title : getDisplayBookMeta(state.currentBook, state.bookState).title;
     els.readerSubtitle.textContent = chTitle;
     els.footerChapter.textContent = chTitle;
 
@@ -596,14 +918,70 @@
   }
 
   // =========================================================================
+  // CROSS-DEVICE SYNC (WHISPERSYNC-STYLE)
+  // =========================================================================
+
+  function hideSyncBanner() {
+    state.remoteJumpTarget = null;
+    if (els.syncBanner) els.syncBanner.hidden = true;
+  }
+
+  async function checkCrossDeviceUpdates() {
+    if (!state.currentBook || els.readerView.hidden || Storage.getMode() !== 'server') return;
+    const now = Date.now();
+    if (now - state.lastSyncCheckAt < 8000) return;
+    state.lastSyncCheckAt = now;
+
+    const { changed, remoteState } = await Storage.checkRemoteState(state.currentBook.id);
+    if (!changed || !remoteState) return;
+
+    state.bookState = remoteState;
+    applyReaderHeaderTitle();
+    applyMiniBookmarkVisual();
+    applyHighlightsVisual();
+    applyNotesVisual();
+    renderBookmarksDrawer();
+    renderNotesDrawer();
+    updateJumpBookmarkPill();
+
+    const remotePct = Number(remoteState.lastPercent || 0);
+    const localPct = getScrollPercent();
+    if (Math.abs(remotePct - localPct) >= 2 && (remoteState.lastBlockId || remotePct > 0)) {
+      state.remoteJumpTarget = {
+        blockId: remoteState.lastBlockId,
+        percent: remotePct,
+      };
+      els.syncBannerText.textContent = 'Synced from another device · ' + Math.round(remotePct) + '%';
+      els.syncBanner.hidden = false;
+    }
+  }
+
+  // =========================================================================
   // MINI BOOKMARK & EXTRA BOOKMARKS
   // =========================================================================
 
+  function getBlockTextNodes(blockEl) {
+    const nodes = [];
+    if (!blockEl) return nodes;
+    const walker = document.createTreeWalker(blockEl, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const p = node.parentElement;
+        if (p && p.closest('.mini-ayrac-inline-tag, .inline-note-card')) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let cur;
+    while ((cur = walker.nextNode())) {
+      nodes.push(cur);
+    }
+    return nodes;
+  }
+
   function getPureBlockText(blockEl) {
     if (!blockEl) return '';
-    const clone = blockEl.cloneNode(true);
-    clone.querySelectorAll('.mini-ayrac-inline-tag, .inline-note-card').forEach((n) => n.remove());
-    return (clone.textContent || '').replace(/\s+/g, ' ').trim();
+    return getBlockTextNodes(blockEl).map((n) => n.nodeValue).join('').replace(/\s+/g, ' ').trim();
   }
 
   function extractSnippet(blockEl) {
@@ -845,7 +1223,7 @@
   }
 
   // =========================================================================
-  // PARAGRAPH SELECTION & NOTES
+  // PARAGRAPH SELECTION, HIGHLIGHTS & NOTES
   // =========================================================================
 
   function getNoteForBlock(blockId) {
@@ -858,28 +1236,90 @@
     return m ? [Number(m[1]), Number(m[2])] : [999999, 999999];
   }
 
-  function selectBlock(blockEl) {
+  function getClosestBlockElement(node) {
+    if (!node) return null;
+    const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    return el ? el.closest('[data-block-id]') : null;
+  }
+
+  function readSelectionOffsetsInBlock() {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+    const rawText = sel.toString().replace(/\s+/g, ' ').trim();
+    if (rawText.length < 2) return null;
+
+    const range = sel.getRangeAt(0);
+    const startBlock = getClosestBlockElement(range.startContainer);
+    const endBlock = getClosestBlockElement(range.endContainer);
+    if (!startBlock || startBlock !== endBlock) return null;
+    if (
+      (range.startContainer.parentElement && range.startContainer.parentElement.closest('.mini-ayrac-inline-tag, .inline-note-card')) ||
+      (range.endContainer.parentElement && range.endContainer.parentElement.closest('.mini-ayrac-inline-tag, .inline-note-card'))
+    ) {
+      return null;
+    }
+
+    const textNodes = getBlockTextNodes(startBlock);
+    let offset = 0;
+    let startOffset = -1;
+    let endOffset = -1;
+
+    for (const tn of textNodes) {
+      const len = tn.nodeValue.length;
+      if (tn === range.startContainer) startOffset = offset + range.startOffset;
+      if (tn === range.endContainer) endOffset = offset + range.endOffset;
+      offset += len;
+    }
+
+    if (startOffset < 0 || endOffset <= startOffset) return null;
+    return {
+      blockId: startBlock.dataset.blockId,
+      startOffset,
+      endOffset,
+      text: rawText.slice(0, 280),
+      blockEl: startBlock,
+    };
+  }
+
+  function selectBlock(blockEl, opts) {
     if (!blockEl) return;
-    clearBlockSelection();
+    const options = opts || {};
+    clearBlockSelection(true);
     state.selectedBlockId = blockEl.dataset.blockId;
+    state.pendingSelection = options.selection || null;
+    state.activeHighlightId = options.highlightId || null;
     state.selectionScrollY = window.scrollY;
-    blockEl.classList.add('is-selected-block');
+    if (!options.skipClass) {
+      blockEl.classList.add('is-selected-block');
+    }
     refreshSelectionBar();
     els.blockActionBar.hidden = false;
     updateJumpBookmarkPill();
   }
 
-  function clearBlockSelection() {
+  function clearBlockSelection(keepSelectionRange) {
     state.selectedBlockId = null;
+    state.pendingSelection = null;
+    state.activeHighlightId = null;
     els.readerContent.querySelectorAll('.is-selected-block').forEach((el) => {
       el.classList.remove('is-selected-block');
     });
     if (els.blockActionBar) els.blockActionBar.hidden = true;
+    if (!keepSelectionRange) {
+      // Leave browser text selection intact unless explicitly requested
+    }
     updateJumpBookmarkPill();
   }
 
   function refreshSelectionBar() {
     if (!state.selectedBlockId) return;
+    const showHighlightBtn = !!(state.pendingSelection || state.activeHighlightId);
+    els.btnBlockHighlight.hidden = !showHighlightBtn;
+    els.sepBlockHighlight.hidden = !showHighlightBtn;
+    if (showHighlightBtn) {
+      els.btnBlockHighlightLabel.textContent = state.activeHighlightId ? 'Remove Highlight' : 'Highlight';
+    }
+
     const existingNote = getNoteForBlock(state.selectedBlockId);
     els.btnBlockNoteLabel.textContent = existingNote ? 'Edit Note' : 'Add Note';
 
@@ -888,11 +1328,140 @@
     els.btnBlockBookmarkLabel.textContent = isBookmarked ? 'Unpin' : 'Bookmark';
   }
 
+  function savePendingHighlight() {
+    if (!state.currentBook || !state.pendingSelection) return;
+    const sel = state.pendingSelection;
+    const highlights = state.bookState && state.bookState.highlights ? [...state.bookState.highlights] : [];
+
+    // Avoid overlapping highlight on exact same range
+    const overlaps = highlights.some(
+      (h) => h.blockId === sel.blockId && !(sel.endOffset <= h.startOffset || sel.startOffset >= h.endOffset)
+    );
+    if (overlaps) {
+      showToast('Selection already highlighted');
+      const winSel = window.getSelection();
+      if (winSel) winSel.removeAllRanges();
+      clearBlockSelection();
+      return;
+    }
+
+    const now = Date.now();
+    highlights.push({
+      id: 'hl-' + now,
+      blockId: sel.blockId,
+      chapterIndex: Number(sel.blockEl.dataset.chapterIndex || 0),
+      chapterTitle: getChapterTitleForBlock(sel.blockEl),
+      text: sel.text,
+      startOffset: sel.startOffset,
+      endOffset: sel.endOffset,
+      percent: Number(getScrollPercent().toFixed(1)),
+      createdAt: now,
+    });
+
+    state.bookState = Storage.saveBookState(state.currentBook.id, { highlights });
+    const winSel = window.getSelection();
+    if (winSel) winSel.removeAllRanges();
+    applyHighlightsVisual();
+    renderNotesDrawer();
+    clearBlockSelection();
+    showToast('Highlighted');
+  }
+
+  function removeHighlightById(hlId) {
+    if (!state.currentBook || !hlId) return;
+    const highlights = (state.bookState && state.bookState.highlights ? state.bookState.highlights : []).filter(
+      (h) => h.id !== hlId
+    );
+    state.bookState = Storage.saveBookState(state.currentBook.id, { highlights });
+    applyHighlightsVisual();
+    renderNotesDrawer();
+    clearBlockSelection();
+    showToast('Highlight removed');
+  }
+
+  function unwrapAllHighlights() {
+    const marks = els.readerContent.querySelectorAll('mark.user-highlight');
+    const touchedParents = new Set();
+    marks.forEach((mark) => {
+      const parent = mark.parentNode;
+      if (!parent) return;
+      touchedParents.add(parent);
+      while (mark.firstChild) {
+        parent.insertBefore(mark.firstChild, mark);
+      }
+      parent.removeChild(mark);
+    });
+    touchedParents.forEach((p) => {
+      try { p.normalize(); } catch (_) {}
+    });
+  }
+
+  function wrapRangeInBlock(blockEl, startOff, endOff, hlId) {
+    const textNodes = getBlockTextNodes(blockEl);
+    let cursor = 0;
+    const slices = [];
+
+    for (const tn of textNodes) {
+      const len = tn.nodeValue.length;
+      const nodeStart = cursor;
+      const nodeEnd = cursor + len;
+      cursor = nodeEnd;
+
+      if (endOff <= nodeStart || startOff >= nodeEnd) continue;
+      slices.push({
+        node: tn,
+        localStart: Math.max(0, startOff - nodeStart),
+        localEnd: Math.min(len, endOff - nodeStart),
+      });
+    }
+
+    // Wrap in reverse node order just in case
+    for (let i = slices.length - 1; i >= 0; i--) {
+      const s = slices[i];
+      if (s.localEnd <= s.localStart) continue;
+      const range = document.createRange();
+      range.setStart(s.node, s.localStart);
+      range.setEnd(s.node, s.localEnd);
+      const mark = document.createElement('mark');
+      mark.className = 'user-highlight';
+      mark.dataset.highlightId = hlId;
+      try {
+        range.surroundContents(mark);
+      } catch (_) {
+        const frag = range.extractContents();
+        mark.appendChild(frag);
+        range.insertNode(mark);
+      }
+    }
+  }
+
+  function applyHighlightsVisual() {
+    unwrapAllHighlights();
+    const highlights = (state.bookState && state.bookState.highlights) || [];
+    if (!highlights.length) return;
+
+    const byBlock = new Map();
+    for (const h of highlights) {
+      if (!byBlock.has(h.blockId)) byBlock.set(h.blockId, []);
+      byBlock.get(h.blockId).push(h);
+    }
+
+    for (const [blockId, list] of byBlock.entries()) {
+      const blockEl = els.readerContent.querySelector('[data-block-id="' + CSS.escape(blockId) + '"]');
+      if (!blockEl) continue;
+      // Sort descending by startOffset so wrapping later text never shifts earlier offsets
+      const sorted = [...list].sort((a, b) => b.startOffset - a.startOffset);
+      for (const h of sorted) {
+        wrapRangeInBlock(blockEl, h.startOffset, h.endOffset, h.id);
+      }
+    }
+  }
+
   function openNoteSheet(blockEl) {
     if (!state.currentBook || !blockEl) return;
     const blockId = blockEl.dataset.blockId;
     const existing = getNoteForBlock(blockId);
-    const chTitle = getChapterTitleForBlock(blockEl) || state.currentBook.title;
+    const chTitle = getChapterTitleForBlock(blockEl) || getDisplayBookMeta(state.currentBook, state.bookState).title;
     const pct = Math.round(getScrollPercent());
 
     state.editingNoteBlockId = blockId;
@@ -996,30 +1565,39 @@
     }
   }
 
-  function getSortedNotes() {
-    const notes = (state.bookState && state.bookState.notes) ? [...state.bookState.notes] : [];
-    return notes.sort((a, b) => {
+  function getSortedAnnotations() {
+    const notes = (state.bookState && state.bookState.notes ? state.bookState.notes : []).map((n) => ({
+      ...n,
+      kind: 'note',
+    }));
+    const highlights = (state.bookState && state.bookState.highlights ? state.bookState.highlights : []).map((h) => ({
+      ...h,
+      kind: 'highlight',
+    }));
+    return [...notes, ...highlights].sort((a, b) => {
       const [ac, ab] = getBlockOrderParts(a.blockId);
       const [bc, bb] = getBlockOrderParts(b.blockId);
-      return ac !== bc ? ac - bc : ab - bb;
+      if (ac !== bc) return ac - bc;
+      if (ab !== bb) return ab - bb;
+      return (a.startOffset || 0) - (b.startOffset || 0);
     });
   }
 
   function renderNotesDrawer() {
-    const notes = getSortedNotes();
-    els.notesTabCount.textContent = notes.length > 0 ? '(' + notes.length + ')' : '';
-    els.btnExportNotes.disabled = notes.length === 0;
+    const items = getSortedAnnotations();
+    els.notesTabCount.textContent = items.length > 0 ? '(' + items.length + ')' : '';
+    els.btnExportNotes.disabled = items.length === 0;
     els.notesList.innerHTML = '';
 
-    if (!notes.length) {
+    if (!items.length) {
       const empty = document.createElement('p');
       empty.className = 'bookmark-empty';
-      empty.textContent = 'No notes yet. Tap any paragraph while reading and select "Add Note".';
+      empty.textContent = 'No notes or highlights yet. Select text to highlight or tap any paragraph to add a note.';
       els.notesList.appendChild(empty);
       return;
     }
 
-    for (const item of notes) {
+    for (const item of items) {
       const li = document.createElement('li');
       const card = document.createElement('div');
       card.className = 'bookmark-card';
@@ -1027,14 +1605,6 @@
       const title = document.createElement('div');
       title.className = 'note-meta-label';
       title.textContent = (item.chapterTitle || 'Chapter') + ' · ' + Math.round(item.percent || 0) + '%';
-
-      const quote = document.createElement('blockquote');
-      quote.className = 'note-list-quote';
-      quote.textContent = item.quote || '';
-
-      const body = document.createElement('p');
-      body.className = 'note-list-body';
-      body.textContent = item.text;
 
       const actions = document.createElement('div');
       actions.className = 'bookmark-card-actions';
@@ -1054,24 +1624,53 @@
         }
       });
 
-      const editBtn = document.createElement('button');
-      editBtn.type = 'button';
-      editBtn.className = 'mini-text-btn';
-      editBtn.textContent = 'Edit';
-      editBtn.addEventListener('click', () => {
-        const target = els.readerContent.querySelector('[data-block-id="' + CSS.escape(item.blockId) + '"]');
-        if (target) openNoteSheet(target);
-      });
+      if (item.kind === 'highlight') {
+        const badge = document.createElement('span');
+        badge.className = 'highlight-badge';
+        badge.textContent = 'Highlight';
 
-      const delBtn = document.createElement('button');
-      delBtn.type = 'button';
-      delBtn.className = 'mini-text-btn';
-      delBtn.textContent = 'Delete';
-      delBtn.addEventListener('click', () => deleteNoteByBlockId(item.blockId));
+        const quote = document.createElement('blockquote');
+        quote.className = 'note-list-quote';
+        quote.textContent = item.text || '';
 
-      leftBtns.append(goBtn, editBtn, delBtn);
-      actions.appendChild(leftBtns);
-      card.append(title, quote, body, actions);
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'mini-text-btn';
+        delBtn.textContent = 'Delete';
+        delBtn.addEventListener('click', () => removeHighlightById(item.id));
+
+        leftBtns.append(goBtn, delBtn);
+        actions.appendChild(leftBtns);
+        card.append(badge, title, quote, actions);
+      } else {
+        const quote = document.createElement('blockquote');
+        quote.className = 'note-list-quote';
+        quote.textContent = item.quote || '';
+
+        const body = document.createElement('p');
+        body.className = 'note-list-body';
+        body.textContent = item.text;
+
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'mini-text-btn';
+        editBtn.textContent = 'Edit';
+        editBtn.addEventListener('click', () => {
+          const target = els.readerContent.querySelector('[data-block-id="' + CSS.escape(item.blockId) + '"]');
+          if (target) openNoteSheet(target);
+        });
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'mini-text-btn';
+        delBtn.textContent = 'Delete';
+        delBtn.addEventListener('click', () => deleteNoteByBlockId(item.blockId));
+
+        leftBtns.append(goBtn, editBtn, delBtn);
+        actions.appendChild(leftBtns);
+        card.append(title, quote, body, actions);
+      }
+
       li.appendChild(card);
       els.notesList.appendChild(li);
     }
@@ -1079,36 +1678,42 @@
 
   function exportNotesMarkdown() {
     if (!state.currentBook) return;
-    const notes = getSortedNotes();
-    if (!notes.length) {
-      showToast('No notes to export');
+    const items = getSortedAnnotations();
+    if (!items.length) {
+      showToast('No notes or highlights to export');
       return;
     }
 
+    const display = getDisplayBookMeta(state.currentBook, state.bookState);
     const lines = [
-      '# ' + state.currentBook.title,
+      '# ' + display.title,
       '',
-      '**Author:** ' + (state.currentBook.author || 'Unknown Author'),
-      '**Notes:** ' + notes.length,
+      '**Author:** ' + display.author,
+      '**Annotations:** ' + items.length,
       '',
       '---',
       '',
     ];
 
-    for (const n of notes) {
-      lines.push('## ' + (n.chapterTitle || 'Chapter') + ' (' + Math.round(n.percent || 0) + '%)');
+    for (const item of items) {
+      lines.push('## ' + (item.chapterTitle || 'Chapter') + ' (' + Math.round(item.percent || 0) + '%)');
       lines.push('');
-      if (n.quote) {
-        lines.push('> ' + n.quote);
+      if (item.kind === 'highlight') {
+        lines.push('> ' + item.text);
+        lines.push('');
+      } else {
+        if (item.quote) {
+          lines.push('> ' + item.quote);
+          lines.push('');
+        }
+        lines.push(item.text);
         lines.push('');
       }
-      lines.push(n.text);
-      lines.push('');
     }
 
     const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
-    const slug = (state.currentBook.title || 'book')
+    const slug = (display.title || 'book')
       .toLowerCase()
       .replace(/[^a-z0-9ğüşöçıİĞÜŞÖÇ]+/gi, '-')
       .replace(/^-+|-+$/g, '') || 'book';
@@ -1119,7 +1724,7 @@
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast('Notes exported as Markdown');
+    showToast('Exported as Markdown');
   }
 
   // =========================================================================
@@ -1253,15 +1858,13 @@
   // =========================================================================
 
   function openSettingsSheet() {
-    els.navDrawer.hidden = true;
-    els.noteSheet.hidden = true;
+    closeAllPanels();
     els.panelBackdrop.hidden = false;
     els.settingsSheet.hidden = false;
   }
 
   function openDrawer(tabName) {
-    els.settingsSheet.hidden = true;
-    els.noteSheet.hidden = true;
+    closeAllPanels();
     els.panelBackdrop.hidden = false;
     els.navDrawer.hidden = false;
     switchDrawerTab(tabName || 'toc');
@@ -1285,7 +1888,20 @@
     els.settingsSheet.hidden = true;
     els.navDrawer.hidden = true;
     if (els.noteSheet) els.noteSheet.hidden = true;
+    if (els.editBookSheet) els.editBookSheet.hidden = true;
+    if (els.confirmModal) els.confirmModal.hidden = true;
     state.editingNoteBlockId = null;
+    state.editingMetaBook = null;
+    state.pendingDeleteBook = null;
+  }
+
+  function registerServiceWorker() {
+    if (!('serviceWorker' in navigator)) return;
+    const isSecure = window.location.protocol === 'https:' ||
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1';
+    if (!isSecure) return;
+    navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 
   function bindEvents() {
@@ -1305,6 +1921,31 @@
       }
     });
 
+    // Library filters, search, sample book & backup
+    document.querySelectorAll('[data-lib-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.libraryFilter = btn.dataset.libFilter;
+        document.querySelectorAll('[data-lib-filter]').forEach((b) => {
+          b.classList.toggle('is-active', b.dataset.libFilter === state.libraryFilter);
+        });
+        renderLibrary();
+      });
+    });
+    els.librarySearch.addEventListener('input', (e) => {
+      state.libraryQuery = e.target.value;
+      renderLibrary();
+    });
+    els.btnSampleBook.addEventListener('click', loadSampleBook);
+    els.btnBackupExport.addEventListener('click', exportBackupJson);
+    els.btnBackupImport.addEventListener('click', () => els.backupFileInput.click());
+    els.backupFileInput.addEventListener('change', (e) => {
+      if (e.target.files && e.target.files[0]) {
+        importBackupFile(e.target.files[0]);
+        e.target.value = '';
+      }
+    });
+
+    // Global drag & drop
     let dragCounter = 0;
     document.addEventListener('dragenter', (e) => {
       if (e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')) {
@@ -1333,9 +1974,47 @@
     els.btnMiniBookmark.addEventListener('click', toggleMiniBookmarkFromHeader);
     els.jumpBookmarkPill.addEventListener('click', jumpToMiniBookmark);
 
+    // Sync banner
+    els.btnSyncJump.addEventListener('click', () => {
+      const target = state.remoteJumpTarget;
+      hideSyncBanner();
+      if (!target) return;
+      if (target.blockId) {
+        const el = els.readerContent.querySelector('[data-block-id="' + CSS.escape(target.blockId) + '"]');
+        if (el) {
+          scrollToElement(el, true);
+          flashBlock(el);
+          return;
+        }
+      }
+      const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      window.scrollTo({ top: (target.percent / 100) * maxScroll, behavior: 'smooth' });
+    });
+    els.btnSyncDismiss.addEventListener('click', hideSyncBanner);
+
+    // Settings, Edit Book, Confirm Delete
     els.btnSettings.addEventListener('click', openSettingsSheet);
     els.btnCloseSettings.addEventListener('click', closeAllPanels);
     els.panelBackdrop.addEventListener('click', closeAllPanels);
+
+    els.btnCloseEditBook.addEventListener('click', closeAllPanels);
+    els.btnEditBookCancel.addEventListener('click', closeAllPanels);
+    els.btnEditBookSave.addEventListener('click', saveEditBookMetadata);
+    els.btnEditBookReset.addEventListener('click', resetEditBookMetadata);
+
+    els.btnConfirmCancel.addEventListener('click', closeAllPanels);
+    els.btnConfirmRemove.addEventListener('click', async () => {
+      const pending = state.pendingDeleteBook;
+      closeAllPanels();
+      if (!pending) return;
+      try {
+        await Storage.deleteLibraryBook(pending.id);
+        await renderLibrary();
+        showToast('Removed from library');
+      } catch (err) {
+        showToast('Could not remove book');
+      }
+    });
 
     document.querySelectorAll('[data-theme-choice]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1385,6 +2064,14 @@
     els.btnAddExtraBookmark.addEventListener('click', addExtraBookmark);
     els.btnExportNotes.addEventListener('click', exportNotesMarkdown);
 
+    // Quick Action Bar
+    els.btnBlockHighlight.addEventListener('click', () => {
+      if (state.activeHighlightId) {
+        removeHighlightById(state.activeHighlightId);
+      } else if (state.pendingSelection) {
+        savePendingHighlight();
+      }
+    });
     els.btnBlockNote.addEventListener('click', () => {
       if (!state.selectedBlockId) return;
       const block = els.readerContent.querySelector('[data-block-id="' + CSS.escape(state.selectedBlockId) + '"]');
@@ -1431,6 +2118,20 @@
       searchDebounce = setTimeout(() => runSearch(els.bookSearchInput.value), 160);
     });
 
+    // Selection detection for Highlight button
+    let selDebounce = null;
+    const handlePossibleTextSelection = () => {
+      if (!state.currentBook || els.readerView.hidden) return;
+      clearTimeout(selDebounce);
+      selDebounce = setTimeout(() => {
+        const selInfo = readSelectionOffsetsInBlock();
+        if (selInfo) {
+          selectBlock(selInfo.blockEl, { selection: selInfo, skipClass: true });
+        }
+      }, 120);
+    };
+    document.addEventListener('selectionchange', handlePossibleTextSelection);
+
     els.readerContent.addEventListener('click', (e) => {
       const link = e.target.closest('a[data-epub-path]');
       if (link) {
@@ -1438,13 +2139,26 @@
         navigateToInternalTarget(link.dataset.epubPath, link.dataset.epubHash || '', null);
         return;
       }
+
+      const hlMark = e.target.closest('mark.user-highlight');
+      if (hlMark) {
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed) {
+          const parentBlock = hlMark.closest('[data-block-id]');
+          if (parentBlock) {
+            selectBlock(parentBlock, { highlightId: hlMark.dataset.highlightId, skipClass: true });
+          }
+          return;
+        }
+      }
+
       if (e.target.closest('a, button, .mini-ayrac-inline-tag, .inline-note-card')) return;
       const sel = window.getSelection();
-      if (sel && sel.toString().length > 0) return;
+      if (sel && sel.toString().trim().length > 0) return;
 
       const block = e.target.closest('[data-block-id]');
       if (block) {
-        if (state.selectedBlockId === block.dataset.blockId) {
+        if (state.selectedBlockId === block.dataset.blockId && !state.pendingSelection && !state.activeHighlightId) {
           clearBlockSelection();
           els.readerView.classList.toggle('chrome-hidden');
         } else {
@@ -1458,7 +2172,7 @@
     });
 
     els.readerContent.addEventListener('dblclick', (e) => {
-      if (e.target.closest('a, button, .mini-ayrac-inline-tag, .inline-note-card')) return;
+      if (e.target.closest('a, button, .mini-ayrac-inline-tag, .inline-note-card, mark.user-highlight')) return;
       const block = e.target.closest('[data-block-id]');
       if (block) {
         const sel = window.getSelection();
@@ -1491,6 +2205,12 @@
       }
     }, { passive: true });
 
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        checkCrossDeviceUpdates();
+      }
+    });
+
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         closeAllPanels();
@@ -1519,6 +2239,7 @@
   async function init() {
     applySettings(false);
     bindEvents();
+    registerServiceWorker();
     await Storage.initStorageMode();
     updateModeBadge();
     await renderLibrary();

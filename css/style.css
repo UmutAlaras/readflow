@@ -16,6 +16,8 @@
   --bookmark: #C82829;
   --bookmark-soft: rgba(200, 40, 41, 0.08);
   --bookmark-bg: rgba(200, 40, 41, 0.05);
+  --highlight-bg: rgba(24, 24, 27, 0.09);
+  --highlight-border: #71717A;
   --shadow: 0 10px 30px rgba(0, 0, 0, 0.08);
 
   --reader-font: 'Literata', 'Lora', Georgia, 'Times New Roman', serif;
@@ -38,6 +40,8 @@ html[data-theme="sepia"] {
   --bookmark: #B91C1C;
   --bookmark-soft: rgba(185, 28, 28, 0.09);
   --bookmark-bg: rgba(185, 28, 28, 0.05);
+  --highlight-bg: rgba(39, 34, 27, 0.1);
+  --highlight-border: #736B5E;
   --shadow: 0 10px 30px rgba(39, 34, 27, 0.08);
 }
 
@@ -54,6 +58,8 @@ html[data-theme="dark"] {
   --bookmark: #E5484D;
   --bookmark-soft: rgba(229, 72, 77, 0.14);
   --bookmark-bg: rgba(229, 72, 77, 0.09);
+  --highlight-bg: rgba(244, 244, 245, 0.14);
+  --highlight-border: #A1A1AA;
   --shadow: 0 12px 34px rgba(0, 0, 0, 0.5);
 }
 
@@ -70,6 +76,8 @@ html[data-theme="oled"] {
   --bookmark: #E5484D;
   --bookmark-soft: rgba(229, 72, 77, 0.15);
   --bookmark-bg: rgba(229, 72, 77, 0.1);
+  --highlight-bg: rgba(228, 228, 231, 0.16);
+  --highlight-border: #A1A1AA;
   --shadow: 0 12px 34px rgba(0, 0, 0, 0.7);
 }
 
@@ -398,7 +406,7 @@ button {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding-right: 22px;
+  padding-right: 48px;
 }
 
 .book-card-title {
@@ -455,10 +463,17 @@ button {
   font-weight: 500;
 }
 
-.book-delete-btn {
+.book-card-actions {
   position: absolute;
   top: 8px;
   right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.book-edit-btn,
+.book-delete-btn {
   width: 28px;
   height: 28px;
   border-radius: 8px;
@@ -469,9 +484,91 @@ button {
   font-size: 16px;
 }
 
+.book-edit-btn:hover,
 .book-delete-btn:hover {
   background: var(--bg);
   color: var(--accent);
+}
+
+.book-delete-btn:hover {
+  color: var(--bookmark);
+}
+
+.library-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.filter-pills {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.filter-pill {
+  padding: 5px 11px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.filter-pill.is-active {
+  background: var(--bg);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+
+.library-search {
+  flex: 1;
+  min-width: 180px;
+  max-width: 280px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.library-search:focus {
+  border-color: var(--accent);
+}
+
+.sample-book-btn {
+  margin-top: 16px;
+}
+
+.library-backup-bar {
+  margin-top: 26px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.backup-label {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.backup-actions {
+  display: flex;
+  gap: 8px;
 }
 
 .empty-library {
@@ -632,6 +729,8 @@ button {
 
 .epub-chapter {
   padding-bottom: 18px;
+  content-visibility: auto;
+  contain-intrinsic-size: 1px 1200px;
 }
 
 .epub-chapter + .epub-chapter {
@@ -1484,4 +1583,118 @@ button {
   color: var(--text);
   margin: 0 0 10px;
   white-space: pre-wrap;
+}
+
+/* Text Highlights */
+mark.user-highlight {
+  background: var(--highlight-bg);
+  border-bottom: 1.5px solid var(--highlight-border);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+  cursor: pointer;
+}
+
+.highlight-badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  padding: 1px 6px;
+  border-radius: 99px;
+  margin-bottom: 5px;
+}
+
+/* Cross-Device Sync Banner */
+.sync-banner {
+  position: fixed;
+  left: 50%;
+  top: calc(var(--header-h) + 12px);
+  transform: translateX(-50%);
+  background: var(--surface-elevated);
+  border: 1px solid var(--text);
+  border-radius: 99px;
+  box-shadow: var(--shadow);
+  padding: 5px 8px 5px 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  z-index: 36;
+  max-width: calc(100vw - 24px);
+  white-space: nowrap;
+}
+
+/* Edit Metadata & Confirm Modal */
+.edit-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 14px;
+  outline: none;
+}
+
+.edit-input:focus {
+  border-color: var(--accent);
+}
+
+.confirm-modal {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(380px, calc(100vw - 32px));
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 20px;
+  box-shadow: var(--shadow);
+  z-index: 70;
+}
+
+.confirm-modal h2 {
+  margin: 0 0 8px;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.confirm-book-name {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.confirm-desc {
+  margin: 0 0 18px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.danger-btn {
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 10px;
+  background: var(--bookmark);
+  color: #FFFFFF;
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.danger-btn:hover {
+  opacity: 0.9;
 }
