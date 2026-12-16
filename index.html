@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="tr" data-theme="paper">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#FFFFFF">
+  <title>Okur — Basit EPUB Okuyucu</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Inter:wght@400;500;600&family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,600;1,7..72,400&family=Lora:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+  <script defer src="js/zip.js"></script>
+  <script defer src="js/epub.js"></script>
+  <script defer src="js/storage.js"></script>
+  <script defer src="js/app.js"></script>
+</head>
+<body>
+  <input type="file" id="file-input" accept=".epub,application/epub+zip" multiple hidden>
+
+  <!-- Drag & Drop Overlay -->
+  <div id="drop-overlay" class="drop-overlay" hidden>
+    <div class="drop-overlay-box">
+      <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path>
+        <path d="M12 7v6"></path>
+        <path d="m9 10 3-3 3 3"></path>
+      </svg>
+      <p>EPUB dosyasını buraya bırak</p>
+    </div>
+  </div>
+
+  <!-- LIBRARY VIEW -->
+  <div id="library-view" class="view library-view">
+    <header class="library-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path>
+          </svg>
+        </span>
+        <div>
+          <h1>Okur</h1>
+          <p class="brand-sub">Sade EPUB okuyucu</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button type="button" id="lib-theme-toggle" class="icon-btn" title="Tema değiştir (Açık / Koyu)" aria-label="Tema değiştir">
+          <svg class="icon-moon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+          </svg>
+          <svg class="icon-sun" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+        </button>
+        <button type="button" id="lib-add-btn" class="primary-btn">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14"></path>
+          </svg>
+          <span>EPUB Ekle</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="library-main">
+      <div id="upload-zone" class="upload-zone" role="button" tabindex="0" aria-label="EPUB kitabı seç veya sürükle">
+        <div class="upload-zone-icon">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="17 8 12 3 7 8"></polyline>
+            <line x1="12" x2="12" y1="3" y2="15"></line>
+          </svg>
+        </div>
+        <div class="upload-zone-text">
+          <strong>Kitap eklemek için dokun veya sürükle</strong>
+          <span>`.epub` dosyaları cihazında kalır, kaldığın yer ve mini ayracın kaydedilir.</span>
+        </div>
+      </div>
+
+      <section class="library-section">
+        <div class="section-head">
+          <h2>Kitaplığın</h2>
+          <span id="book-count" class="muted-count">0 kitap</span>
+        </div>
+        <div id="book-grid" class="book-grid"></div>
+        <div id="empty-library" class="empty-library" hidden>
+          <p>Henüz eklenmiş kitap yok.</p>
+          <p class="empty-sub">Yukarıdan bir `.epub` seçtiğinde otomatik açılır ve bir sonraki gelişinde burada hazır bekler.</p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- READER VIEW -->
+  <div id="reader-view" class="view reader-view" hidden>
+    <!-- Top Progress Bar -->
+    <div class="top-progress-track" aria-hidden="true">
+      <div id="top-progress-fill" class="top-progress-fill"></div>
+    </div>
+
+    <!-- Top Reader Header -->
+    <header id="reader-header" class="reader-header">
+      <div class="reader-header-left">
+        <button type="button" id="btn-back" class="icon-btn" title="Kitaplığa dön" aria-label="Kitaplığa dön">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m15 18-6-6 6-6"></path>
+          </svg>
+        </button>
+        <div class="reader-book-meta">
+          <div id="reader-title" class="reader-title">Kitap</div>
+          <div id="reader-subtitle" class="reader-subtitle">Bölüm</div>
+        </div>
+      </div>
+
+      <div class="reader-header-right">
+        <button type="button" id="btn-mini-bookmark" class="pill-action-btn" title="Bulunduğun yere Mini Ayraç koy (Kısayol: B)" aria-label="Mini Ayraç koy">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"></path>
+          </svg>
+          <span class="btn-label">Ayraç</span>
+        </button>
+
+        <button type="button" id="btn-theme-quick" class="icon-btn" title="Koyu / Açık mod değiştir (Kısayol: D)" aria-label="Koyu mod değiştir">
+          <svg class="icon-moon" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+          </svg>
+          <svg class="icon-sun" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+        </button>
+
+        <button type="button" id="btn-settings" class="text-icon-btn" title="Görünüm ve yazı ayarları" aria-label="Yazı ayarları">Aa</button>
+
+        <button type="button" id="btn-drawer" class="icon-btn" title="İçindekiler, Ayraçlar ve Arama (Kısayol: T)" aria-label="Menü">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="4" x2="20" y1="6" y2="6"></line>
+            <line x1="4" x2="20" y1="12" y2="12"></line>
+            <line x1="4" x2="14" y1="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Continuous Scroll Reading Area -->
+    <main id="reader-scroll-area" class="reader-scroll-area">
+      <article id="reader-content" class="reader-content" aria-label="Kitap metni"></article>
+      <div id="reader-end-banner" class="reader-end-banner" hidden>
+        <p class="end-title">Kitabın sonu</p>
+        <button type="button" id="btn-end-back" class="secondary-btn">Kitaplığa Dön</button>
+      </div>
+    </main>
+
+    <!-- Paragraph Quick Action Bar -->
+    <div id="block-action-bar" class="block-action-bar" role="toolbar" aria-label="Paragraf işlemleri" hidden>
+      <button type="button" id="btn-block-note" class="block-action-btn">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 20h9"></path>
+          <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"></path>
+        </svg>
+        <span id="btn-block-note-label">Not Ekle</span>
+      </button>
+      <span class="block-action-sep" aria-hidden="true"></span>
+      <button type="button" id="btn-block-bookmark" class="block-action-btn">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"></path>
+        </svg>
+        <span id="btn-block-bookmark-label">Mini Ayraç</span>
+      </button>
+      <span class="block-action-sep" aria-hidden="true"></span>
+      <button type="button" id="btn-block-focus" class="block-action-btn" title="Üst/alt barları gizle veya göster">Odak</button>
+      <button type="button" id="btn-block-close" class="block-action-close" aria-label="Seçimi kaldır">×</button>
+    </div>
+
+    <!-- Floating Jump to Mini Bookmark Pill -->
+    <button type="button" id="jump-bookmark-pill" class="jump-bookmark-pill" hidden title="Mini Ayraca git (Kısayol: G)">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"></path>
+      </svg>
+      <span>Ayraca dön</span>
+      <span id="jump-bookmark-pct" class="pill-pct"></span>
+    </button>
+
+    <!-- Bottom Status Footer -->
+    <footer id="reader-footer" class="reader-footer">
+      <span id="footer-chapter" class="footer-chapter">-</span>
+      <span id="footer-stats" class="footer-stats">%0</span>
+    </footer>
+  </div>
+
+  <!-- Backdrop for Panels -->
+  <div id="panel-backdrop" class="panel-backdrop" hidden></div>
+
+  <!-- SETTINGS BOTTOM SHEET -->
+  <aside id="settings-sheet" class="settings-sheet" aria-label="Okuma ayarları" hidden>
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="sheet-header">
+      <h2>Görünüm Ayarları</h2>
+      <button type="button" id="btn-close-settings" class="icon-btn" aria-label="Ayarları kapat">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 6 6 18M6 6l12 12"></path>
+        </svg>
+      </button>
+    </div>
+
+    <div class="setting-group">
+      <label class="setting-label">Tema</label>
+      <div class="theme-grid">
+        <button type="button" class="theme-chip" data-theme-choice="paper">
+          <span class="swatch swatch-paper"></span>
+          <span>Açık</span>
+        </button>
+        <button type="button" class="theme-chip" data-theme-choice="sepia">
+          <span class="swatch swatch-sepia"></span>
+          <span>Sepya</span>
+        </button>
+        <button type="button" class="theme-chip" data-theme-choice="dark">
+          <span class="swatch swatch-dark"></span>
+          <span>Koyu</span>
+        </button>
+        <button type="button" class="theme-chip" data-theme-choice="oled">
+          <span class="swatch swatch-oled"></span>
+          <span>Gece</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="setting-group">
+      <label class="setting-label">Yazı Tipi</label>
+      <div class="font-grid">
+        <button type="button" class="choice-pill" data-font-choice="serif" style="font-family: 'Literata', Georgia, serif">Kitap</button>
+        <button type="button" class="choice-pill" data-font-choice="sans" style="font-family: 'Inter', system-ui, sans-serif">Sade</button>
+        <button type="button" class="choice-pill" data-font-choice="literary" style="font-family: 'Lora', Palatino, serif">Edebi</button>
+        <button type="button" class="choice-pill" data-font-choice="readable" style="font-family: 'Atkinson Hyperlegible', Verdana, sans-serif">Rahat</button>
+      </div>
+    </div>
+
+    <div class="setting-group">
+      <div class="setting-label-row">
+        <label class="setting-label" for="font-size-range">Yazı Boyutu</label>
+        <span id="font-size-val" class="setting-value">18 px</span>
+      </div>
+      <div class="stepper-row">
+        <button type="button" id="btn-font-dec" class="stepper-btn" aria-label="Yazıyı küçült">A-</button>
+        <input type="range" id="font-size-range" min="14" max="28" step="1" value="18">
+        <button type="button" id="btn-font-inc" class="stepper-btn" aria-label="Yazıyı büyüt">A+</button>
+      </div>
+    </div>
+
+    <div class="setting-group">
+      <label class="setting-label">Satır Aralığı</label>
+      <div class="segmented-row">
+        <button type="button" class="choice-pill" data-lh-choice="1.5">Dar</button>
+        <button type="button" class="choice-pill" data-lh-choice="1.75">Normal</button>
+        <button type="button" class="choice-pill" data-lh-choice="2.0">Rahat</button>
+      </div>
+    </div>
+
+    <div class="setting-group desktop-only-group">
+      <label class="setting-label">Sütun Genişliği</label>
+      <div class="segmented-row">
+        <button type="button" class="choice-pill" data-width-choice="580">Dar</button>
+        <button type="button" class="choice-pill" data-width-choice="680">Orta</button>
+        <button type="button" class="choice-pill" data-width-choice="800">Geniş</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- NOTE EDITOR SHEET -->
+  <aside id="note-sheet" class="settings-sheet note-sheet" aria-label="Not düzenleyici" hidden>
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="sheet-header">
+      <h2 id="note-sheet-title">Not Ekle</h2>
+      <button type="button" id="btn-close-note" class="icon-btn" aria-label="Not penceresini kapat">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 6 6 18M6 6l12 12"></path>
+        </svg>
+      </button>
+    </div>
+    <div id="note-meta-label" class="note-meta-label"></div>
+    <blockquote id="note-quote-preview" class="note-quote-preview"></blockquote>
+    <textarea id="note-textarea" class="note-textarea" rows="4" placeholder="Bu kısım hakkında notunu yaz..."></textarea>
+    <div class="note-sheet-actions">
+      <button type="button" id="btn-note-delete" class="mini-text-btn note-delete-btn" hidden>Notu Sil</button>
+      <div class="note-sheet-right">
+        <button type="button" id="btn-note-cancel" class="secondary-btn">Vazgeç</button>
+        <button type="button" id="btn-note-save" class="primary-btn">Kaydet</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- NAVIGATION DRAWER (TOC / Bookmarks / Notes / Search) -->
+  <aside id="nav-drawer" class="nav-drawer" aria-label="Kitap menüsü" hidden>
+    <div class="drawer-header">
+      <div class="drawer-tabs" role="tablist">
+        <button type="button" class="drawer-tab is-active" data-tab="toc" role="tab">İçindekiler</button>
+        <button type="button" class="drawer-tab" data-tab="bookmarks" role="tab">Ayraçlar</button>
+        <button type="button" class="drawer-tab" data-tab="notes" role="tab">Notlar <span id="notes-tab-count"></span></button>
+        <button type="button" class="drawer-tab" data-tab="search" role="tab">Ara</button>
+      </div>
+      <button type="button" id="btn-close-drawer" class="icon-btn" aria-label="Menüyü kapat">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 6 6 18M6 6l12 12"></path>
+        </svg>
+      </button>
+    </div>
+
+    <div class="drawer-body">
+      <!-- TOC Tab -->
+      <div id="tab-toc" class="drawer-pane">
+        <ul id="toc-list" class="toc-list"></ul>
+      </div>
+
+      <!-- Bookmarks Tab -->
+      <div id="tab-bookmarks" class="drawer-pane" hidden>
+        <div class="bookmark-section">
+          <div class="bookmark-section-head">
+            <h3>Mini Ayraç</h3>
+            <button type="button" id="btn-drawer-set-mini" class="mini-text-btn">Buraya Koy</button>
+          </div>
+          <div id="mini-bookmark-card"></div>
+          <p class="bookmark-hint">İpucu: Okurken istediğin paragrafa çift tıklayarak da Mini Ayracını doğrudan o satıra taşıyabilirsin.</p>
+        </div>
+
+        <div class="bookmark-section">
+          <div class="bookmark-section-head">
+            <h3>Ek Ayraçlar</h3>
+            <button type="button" id="btn-add-extra-bookmark" class="mini-text-btn">+ Yer Ekle</button>
+          </div>
+          <ul id="extra-bookmarks-list" class="extra-bookmarks-list"></ul>
+        </div>
+      </div>
+
+      <!-- Notes Tab -->
+      <div id="tab-notes" class="drawer-pane" hidden>
+        <div class="bookmark-section-head">
+          <h3>Kitap Notları</h3>
+          <button type="button" id="btn-export-notes" class="mini-text-btn" disabled>Markdown (.md)</button>
+        </div>
+        <ul id="notes-list" class="notes-list"></ul>
+      </div>
+
+      <!-- Search Tab -->
+      <div id="tab-search" class="drawer-pane" hidden>
+        <div class="search-input-wrap">
+          <input type="search" id="book-search-input" placeholder="Kitap içinde kelime ara..." autocomplete="off">
+        </div>
+        <div id="search-status" class="search-status"></div>
+        <ul id="search-results" class="search-results"></ul>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Loading Overlay -->
+  <div id="loading-overlay" class="loading-overlay" hidden>
+    <div class="loading-box">
+      <div class="spinner" aria-hidden="true"></div>
+      <p id="loading-text">Kitap açılıyor...</p>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
