@@ -14,6 +14,8 @@ const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const READFLOW_PASSWORD = process.env.READFLOW_PASSWORD || '';
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 const MAX_STATE_BYTES = 2 * 1024 * 1024;
+const MAX_INFLATED_BYTES = 64 * 1024 * 1024;
+const COVER_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/svg+xml']);
 
 fs.mkdirSync(BOOKS_DIR, { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -123,7 +125,7 @@ function readZipEntryBytes(buf, index, targetPath) {
 
   const slice = buf.subarray(start, end);
   if (entry.method === 0) return Buffer.from(slice);
-  if (entry.method === 8) return zlib.inflateRawSync(slice);
+  if (entry.method === 8) return zlib.inflateRawSync(slice, { maxOutputLength: MAX_INFLATED_BYTES });
   return null;
 }
 
@@ -235,8 +237,12 @@ function extractBookMetadata(fileName, fullPath, stat) {
           const resolvedCover = resolveZipRelative(opfPath, coverItem.href);
           const bytes = readZipEntryBytes(buf, index, resolvedCover);
           if (bytes && bytes.length > 0 && bytes.length < 4 * 1024 * 1024) {
-            coverBytes = bytes;
-            coverMime = coverItem.mediaType || guessImageMime(resolvedCover);
+            // The type comes from the book, so never serve anything but an image.
+            const mime = coverItem.mediaType || guessImageMime(resolvedCover);
+            if (COVER_MIME_TYPES.has(mime)) {
+              coverBytes = bytes;
+              coverMime = mime;
+            }
           }
         }
       }
@@ -396,6 +402,9 @@ function isAllowedStaticPath(relPath) {
 // ---------------------------------------------------------------------------
 
 const server = http.createServer(async (req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'no-referrer');
   try {
     if (!checkAuth(req)) {
       res.writeHead(401, {
@@ -412,7 +421,7 @@ const server = http.createServer(async (req, res) => {
 
     // API: Health
     if (method === 'GET' && pathname === '/api/health') {
-      sendJson(res, 200, { ok: true, mode: 'server', version: '1.1.0' });
+      sendJson(res, 200, { ok: true, mode: 'server', version: '1.1.1' });
       return;
     }
 
@@ -425,6 +434,11 @@ const server = http.createServer(async (req, res) => {
 
     // API: Upload book
     if (method === 'POST' && pathname === '/api/books/upload') {
+      // A custom header forces a CORS preflight, so other sites cannot post books here.
+      if (!req.headers['x-filename']) {
+        sendJson(res, 400, { error: 'Missing X-Filename header' });
+        return;
+      }
       const fileName = sanitizeUploadFilename(req.headers['x-filename']);
       const body = await readBodyBuffer(req, MAX_UPLOAD_BYTES);
       if (body.length < 4 || body[0] !== 0x50 || body[1] !== 0x4b) {
@@ -487,7 +501,8 @@ const server = http.createServer(async (req, res) => {
           return;
         }
         res.writeHead(200, {
-          'Content-Type': found.coverMime || 'image/jpeg',
+          'Content-Type': found.coverMime,
+          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
           'Content-Length': found.coverBytes.length,
           ETag: etag,
           'Cache-Control': 'public, max-age=86400',

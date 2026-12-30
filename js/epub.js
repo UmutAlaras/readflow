@@ -88,53 +88,147 @@
     return trimmed.split(/\s+/).length;
   }
 
+  // -------------------------------------------------------------------------
+  // Sanitizer: books are untrusted. Rebuild each chapter from an allowlist
+  // instead of deleting known-bad parts, so comments, processing instructions,
+  // raw-text elements and unknown attributes never reach innerHTML.
+  // -------------------------------------------------------------------------
+
+  const NS_HTML = 'http://www.w3.org/1999/xhtml';
+  const NS_SVG = 'http://www.w3.org/2000/svg';
+  const NS_MATHML = 'http://www.w3.org/1998/Math/MathML';
+  const NS_XLINK = 'http://www.w3.org/1999/xlink';
+
+  const wordSet = (text) => new Set(text.trim().split(/\s+/));
+
+  const ALLOWED_TAGS = {
+    [NS_HTML]: wordSet(`
+      a abbr address article aside b bdi bdo big blockquote br caption center cite code col colgroup
+      dd del details dfn div dl dt em figcaption figure font footer h1 h2 h3 h4 h5 h6 header hgroup hr
+      i img ins kbd li main mark menu nav ol p pre q rb rp rt rtc ruby s samp section small span strike
+      strong sub summary sup table tbody td tfoot th thead time tr tt u ul var wbr`),
+    [NS_SVG]: wordSet('svg g path rect circle ellipse line polyline polygon text tspan image'),
+    [NS_MATHML]: wordSet(`
+      math mrow mi mn mo ms mtext mspace msup msub msubsup mfrac msqrt mroot mover munder munderover
+      mtable mtr mtd mfenced mpadded mphantom mstyle menclose mmultiscripts mprescripts none merror semantics`),
+  };
+
+  // Removed together with their content. Any other unknown tag is unwrapped, so its text stays readable.
+  const DROPPED_TAGS = wordSet(`
+    script style link meta base title iframe frame frameset object embed applet form input button select
+    textarea noscript noembed noframes template audio video source track foreignobject annotation
+    annotation-xml desc metadata`);
+
+  const GLOBAL_ATTRS = wordSet('id title lang dir style');
+  const TAG_ATTRS = {
+    a: wordSet('href'),
+    img: wordSet('src alt'),
+    td: wordSet('colspan rowspan align valign'),
+    th: wordSet('colspan rowspan align valign scope'),
+    tr: wordSet('align valign'),
+    p: wordSet('align'),
+    div: wordSet('align'),
+    h1: wordSet('align'),
+    h2: wordSet('align'),
+    h3: wordSet('align'),
+    col: wordSet('span'),
+    colgroup: wordSet('span'),
+    ol: wordSet('start type reversed'),
+    ul: wordSet('type'),
+    li: wordSet('value type'),
+    time: wordSet('datetime'),
+    details: wordSet('open'),
+  };
+  const SVG_ATTRS = wordSet(`
+    id viewBox preserveAspectRatio width height x y x1 y1 x2 y2 cx cy r rx ry dx dy d points transform
+    fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin
+    stroke-dasharray opacity font-size font-family font-weight font-style text-anchor`);
+  const MATHML_ATTRS = wordSet(`
+    id dir display displaystyle scriptlevel mathvariant stretchy fence separator separators accent
+    linethickness columnalign rowalign columnspan rowspan open close notation width`);
+
+  const ALLOWED_STYLE_PROPS = wordSet(`
+    text-align text-indent text-transform text-decoration text-decoration-line text-decoration-style
+    font-style font-weight font-variant vertical-align white-space direction unicode-bidi hyphens
+    margin margin-top margin-bottom padding padding-top padding-bottom
+    border border-top border-right border-bottom border-left border-width border-style border-color
+    border-collapse border-spacing display float clear list-style-type
+    page-break-before page-break-after page-break-inside break-before break-after break-inside`);
+
   function sanitizeInlineStyle(styleText) {
-    if (!styleText) return '';
-    const blockedProps = new Set([
-      'color',
-      'background',
-      'background-color',
-      'background-image',
-      'font-family',
-      'font-size',
-      'line-height',
-      'width',
-      'min-width',
-      'max-width',
-      'height',
-      'min-height',
-      'position',
-      'left',
-      'right',
-      'top',
-      'bottom',
-      'margin-left',
-      'margin-right',
-      'padding-left',
-      'padding-right',
-      'letter-spacing',
-      'word-spacing',
-    ]);
     const kept = [];
-    for (const decl of styleText.split(';')) {
+    for (const decl of (styleText || '').split(';')) {
       const idx = decl.indexOf(':');
       if (idx === -1) continue;
       const prop = decl.slice(0, idx).trim().toLowerCase();
       const val = decl.slice(idx + 1).trim();
-      if (!prop || !val || blockedProps.has(prop)) continue;
-      if (val.toLowerCase().includes('expression(') || val.toLowerCase().includes('url(')) continue;
+      if (!val || !ALLOWED_STYLE_PROPS.has(prop)) continue;
+      // Backslash escapes could hide a url(); nothing in the allowlist needs either.
+      if (/\\|\/\*|url|image|expression/i.test(val)) continue;
       kept.push(prop + ': ' + val);
     }
     return kept.join('; ');
   }
 
-  function isSafeHref(href) {
-    if (!href) return false;
-    const trimmed = href.trim().toLowerCase();
-    if (trimmed.startsWith('javascript:') || trimmed.startsWith('vbscript:') || trimmed.startsWith('data:text/html')) {
-      return false;
+  // Browsers ignore whitespace and control characters inside a URL scheme.
+  function urlScheme(url) {
+    const compact = (url || '').replace(/[\u0000-\u0020\u007f-\u009f]+/g, '');
+    const m = /^([a-z][a-z0-9+.-]*):/i.exec(compact);
+    return m ? m[1].toLowerCase() : '';
+  }
+
+  function isInlineRasterImage(url) {
+    return /^data:image\/(png|jpe?g|gif|webp);/i.test((url || '').trim());
+  }
+
+  function copyAllowedAttributes(from, to, ns, tag) {
+    for (const attr of Array.from(from.attributes)) {
+      const name = attr.name;
+      let allowed;
+      if (ns === NS_SVG) allowed = SVG_ATTRS.has(name) && !/\\|url\s*\(/i.test(attr.value);
+      else if (ns === NS_MATHML) allowed = MATHML_ATTRS.has(name);
+      else allowed = GLOBAL_ATTRS.has(name) || (TAG_ATTRS[tag] && TAG_ATTRS[tag].has(name));
+      if (!allowed) continue;
+      if (name === 'style') {
+        const cleaned = sanitizeInlineStyle(attr.value);
+        if (cleaned) to.setAttribute('style', cleaned);
+      } else {
+        to.setAttribute(name, attr.value);
+      }
     }
-    return true;
+    if (ns === NS_SVG && tag === 'image') {
+      const href = from.getAttribute('href') || from.getAttributeNS(NS_XLINK, 'href') || from.getAttribute('xlink:href');
+      if (href) to.setAttribute('href', href);
+    }
+  }
+
+  function appendSanitized(source, target, parentNs) {
+    const outDoc = target.ownerDocument;
+    for (const node of Array.from(source.childNodes)) {
+      if (node.nodeType === 3 || node.nodeType === 4) {
+        target.appendChild(outDoc.createTextNode(node.nodeValue || ''));
+        continue;
+      }
+      if (node.nodeType !== 1) continue;
+
+      const local = (node.localName || '').split(':').pop();
+      const lower = local.toLowerCase();
+      if (DROPPED_TAGS.has(lower)) continue;
+
+      let ns = node.namespaceURI;
+      if (ns !== NS_HTML && ns !== NS_SVG && ns !== NS_MATHML) {
+        ns = lower === 'svg' ? NS_SVG : lower === 'math' ? NS_MATHML : parentNs;
+      }
+      const tag = ns === NS_HTML ? lower : local;
+      if (!ALLOWED_TAGS[ns].has(tag)) {
+        appendSanitized(node, target, parentNs);
+        continue;
+      }
+      const el = outDoc.createElementNS(ns, tag);
+      copyAllowedAttributes(node, el, ns, tag);
+      appendSanitized(node, el, ns);
+      target.appendChild(el);
+    }
   }
 
   async function parseNavToc(zip, navPath) {
@@ -333,7 +427,7 @@
         try {
           const coverBytes = await zip.getEntryBytes(coverItem.path);
           if (coverBytes && coverBytes.length > 0 && coverBytes.length < 4 * 1024 * 1024) {
-            coverDataUrl = bytesToDataUrl(coverBytes, coverItem.mediaType || guessImageMime(coverItem.path));
+            coverDataUrl = bytesToDataUrl(coverBytes, guessImageMime(coverItem.path));
           }
         } catch (_) {}
       }
@@ -418,62 +512,28 @@
         // Build clean container via document (real HTML DOM so cloning into main DOM is clean)
         const tempDoc = document.implementation.createHTMLDocument('');
         const container = tempDoc.createElement('div');
-        for (let k = 0; k < body.childNodes.length; k++) {
-          container.appendChild(tempDoc.importNode(body.childNodes[k], true));
-        }
+        appendSanitized(body, container, NS_HTML);
 
-        // Remove dangerous or layout-breaking tags
-        const stripSelectors = 'script, style, link, meta, title, iframe, object, embed, form, noscript, audio, video';
-        container.querySelectorAll(stripSelectors).forEach((el) => el.remove());
-
-        // Resolve images
-        const imgs = container.querySelectorAll('img');
+        // Resolve images. Only files inside the EPUB load; remote images would tell a server what is being read.
+        const imgs = container.querySelectorAll('img, image');
         for (let k = 0; k < imgs.length; k++) {
           const img = imgs[k];
-          const src = img.getAttribute('src');
-          if (src && !src.startsWith('data:') && !src.startsWith('http')) {
-            const resolved = root.Zip.resolveRelativePath(sp.path, src);
-            const blobUrl = await getImageBlobUrl(resolved);
-            if (blobUrl) {
-              img.setAttribute('src', blobUrl);
-            } else {
-              img.removeAttribute('src');
-            }
+          const attr = img.localName === 'img' ? 'src' : 'href';
+          const src = img.getAttribute(attr);
+          if (src && !isInlineRasterImage(src)) {
+            const blobUrl = urlScheme(src)
+              ? null
+              : await getImageBlobUrl(root.Zip.resolveRelativePath(sp.path, src));
+            if (blobUrl) img.setAttribute(attr, blobUrl);
+            else img.removeAttribute(attr);
           }
-          img.removeAttribute('width');
-          img.removeAttribute('height');
-          img.setAttribute('loading', 'lazy');
+          if (attr === 'src') img.setAttribute('loading', 'lazy');
         }
 
-        const svgImages = container.querySelectorAll('image');
-        for (let k = 0; k < svgImages.length; k++) {
-          const img = svgImages[k];
-          const href = img.getAttribute('href') || img.getAttribute('xlink:href');
-          if (href && !href.startsWith('data:') && !href.startsWith('http')) {
-            const resolved = root.Zip.resolveRelativePath(sp.path, href);
-            const blobUrl = await getImageBlobUrl(resolved);
-            if (blobUrl) {
-              img.setAttribute('href', blobUrl);
-              if (img.hasAttribute('xlink:href')) img.setAttribute('xlink:href', blobUrl);
-            }
-          }
-        }
-
-        // Sanitize attributes, remap IDs, and mark internal links
+        // Remap IDs and mark internal links
         const allEls = container.querySelectorAll('*');
         for (let k = 0; k < allEls.length; k++) {
           const el = allEls[k];
-          for (let a = el.attributes.length - 1; a >= 0; a--) {
-            const attrName = el.attributes[a].name.toLowerCase();
-            if (attrName.startsWith('on') || attrName === 'bgcolor' || attrName === 'color' || attrName === 'face') {
-              el.removeAttribute(el.attributes[a].name);
-            }
-          }
-          if (el.hasAttribute('style')) {
-            const cleanedStyle = sanitizeInlineStyle(el.getAttribute('style'));
-            if (cleanedStyle) el.setAttribute('style', cleanedStyle);
-            else el.removeAttribute('style');
-          }
           if (el.hasAttribute('id')) {
             const origId = el.getAttribute('id');
             const scopedId = 'ch' + ci + '-' + origId;
@@ -481,14 +541,15 @@
             anchorMap[sp.path + '#' + origId] = scopedId;
             anchorMap[sp.path.toLowerCase() + '#' + origId] = scopedId;
           }
-          if (el.tagName && el.tagName.toLowerCase() === 'a') {
-            const href = el.getAttribute('href') || '';
-            if (!isSafeHref(href)) {
-              el.removeAttribute('href');
-            } else if (/^https?:\/\//i.test(href)) {
+          if (el.localName === 'a' && el.hasAttribute('href')) {
+            const href = el.getAttribute('href').trim();
+            const scheme = urlScheme(href);
+            if (scheme === 'http' || scheme === 'https') {
               el.setAttribute('target', '_blank');
               el.setAttribute('rel', 'noopener noreferrer');
-            } else if (href && !href.startsWith('mailto:')) {
+            } else if (!href || (scheme && scheme !== 'mailto')) {
+              el.removeAttribute('href');
+            } else if (!scheme) {
               const hashIdx = href.indexOf('#');
               const relPart = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
               const hashPart = hashIdx >= 0 ? href.slice(hashIdx + 1) : '';

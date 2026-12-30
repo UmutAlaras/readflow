@@ -9,7 +9,10 @@ import zlib from 'node:zlib';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 
-function buildSyntheticEpub() {
+function buildSyntheticEpub({ htmlCover = false } = {}) {
+  const coverItem = htmlCover
+    ? '<item id="cover" href="cover.html" media-type="text/html" properties="cover-image"/>'
+    : '';
   const files = [
     { name: 'mimetype', data: Buffer.from('application/epub+zip', 'utf8'), deflate: false },
     {
@@ -23,7 +26,7 @@ function buildSyntheticEpub() {
     {
       name: 'OEBPS/content.opf',
       data: Buffer.from(
-        '<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Test Synthetic Book</dc:title><dc:creator>Test Author</dc:creator></metadata><manifest><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="ch1"/></spine></package>',
+        '<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Test Synthetic Book</dc:title><dc:creator>Test Author</dc:creator></metadata><manifest><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>' + coverItem + '</manifest><spine><itemref idref="ch1"/></spine></package>',
         'utf8'
       ),
       deflate: true,
@@ -37,6 +40,10 @@ function buildSyntheticEpub() {
       deflate: true,
     },
   ];
+
+  if (htmlCover) {
+    files.push({ name: 'OEBPS/cover.html', data: Buffer.from('<script>alert(1)</script>', 'utf8'), deflate: true });
+  }
 
   const localChunks = [];
   const centralChunks = [];
@@ -135,7 +142,7 @@ try {
   const health = await healthRes.json();
   assert.equal(health.ok, true);
   assert.equal(health.mode, 'server');
-  assert.equal(health.version, '1.1.0');
+  assert.equal(health.version, '1.1.1');
 
   // List books
   const listRes = await fetch(`${baseUrl}/api/books`);
@@ -204,6 +211,21 @@ try {
   assert.equal((await fetch(`${baseUrl}/server.js`)).status, 404);
   assert.equal((await fetch(`${baseUrl}/package.json`)).status, 404);
   assert.equal((await fetch(`${baseUrl}/data/state.json`)).status, 404);
+
+  // Security: headers, upload needs a custom header, covers are images only
+  assert.equal((await fetch(`${baseUrl}/`)).headers.get('x-content-type-options'), 'nosniff');
+  const crossSiteUpload = await fetch(`${baseUrl}/api/books/upload`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain' },
+    body: epubBytes,
+  });
+  assert.equal(crossSiteUpload.status, 400);
+
+  fs.writeFileSync(path.join(booksDir, 'html-cover.epub'), buildSyntheticEpub({ htmlCover: true }));
+  const htmlCoverBook = (await (await fetch(`${baseUrl}/api/books`)).json()).find((b) => b.fileName === 'html-cover.epub');
+  assert.equal(htmlCoverBook.title, 'Test Synthetic Book');
+  assert.equal(htmlCoverBook.coverUrl, null);
+  assert.equal((await fetch(`${baseUrl}/api/books/${htmlCoverBook.id}/cover`)).status, 404);
 
   // 2. Basic Auth test
   srv2 = await startTestServer({ port: 18912, booksDir, dataDir, password: 'test-password' });
