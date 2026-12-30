@@ -2,6 +2,13 @@
 
 Minimal, zero-dependency EPUB reader for mobile and desktop — built for distraction-free continuous vertical reading, a one-tap **Mini Bookmark**, text highlights, paragraph notes with Markdown export, offline PWA support, and optional self-hosted sync across devices.
 
+**[Try the live demo](https://umutalaras.github.io/readflow/)**: click the sample book or open your own EPUB. The demo has no server, so your books and notes stay in your browser.
+
+<p align="center">
+  <img src="docs/reader-desktop.png" alt="ReadFlow on desktop with a note, a highlight and the Mini Bookmark" width="70%">
+  <img src="docs/reader-mobile-dark.png" alt="ReadFlow on a phone in the dark theme" width="20%">
+</p>
+
 ## Features
 
 - **Continuous vertical scroll:** Read straight through chapters without page-turn friction, with a thin top progress bar, current chapter label, reading percentage, and estimated time remaining.
